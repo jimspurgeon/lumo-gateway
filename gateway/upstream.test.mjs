@@ -71,6 +71,22 @@ test("401 then success: re-reads creds, rebuilds Authorization from the fresh to
   assert.notEqual(f.calls[0].opts.headers.authorization, f.calls[1].opts.headers.authorization);
 });
 
+test("403 policy_rejection is treated like a 401: the next login is tried", async () => {
+  const pol = '{"error":{"type":"policy_rejection","code":"blocked_by_policy"}}';
+  const { f, upstream, credsRef } = setup({ outcomes: [res(403, pol), res(200)] });
+  const r = await upstream("/chat/completions", "POST", "b", {});
+  assert.equal(r.status, 200);
+  assert.equal(f.calls.length, 2);
+  assert.equal(credsRef.current.token, TOKEN2);
+});
+
+test("a 403 without a policy body passes through untouched", async () => {
+  const { f, upstream } = setup({ outcomes: [res(403, "nope")] });
+  const r = await upstream("/chat/completions", "POST", "b", {});
+  assert.equal(r.status, 403);
+  assert.equal(f.calls.length, 1);
+});
+
 // Runs fn with the rotation poll window set to zero, so an all-rejected walk ends at once.
 const noPoll = async (fn) => {
   const saved = process.env.LUMO_AUTH_REFRESH_WAIT_MS;

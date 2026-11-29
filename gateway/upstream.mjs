@@ -126,6 +126,12 @@ export function createUpstream({
           else return jsonError(502, `lumo-proxy: connection error: ${e.message}`);
         }
 
+        if (res.status === 403) {
+          // Lumo answers some stale or restricted logins with a 403 policy_rejection instead of a
+          // 401. Treat that like a rejected login so the other candidate logins get tried.
+          const body = await res.clone().text().catch(() => "");
+          if (/blocked_by_policy|policy_rejection/.test(body)) { await res.text().catch(() => {}); res = new Response(null, { status: 401 }); }
+        }
         if (res.status === 401) {
           bad.add(creds.token);
           if (!walk) {
