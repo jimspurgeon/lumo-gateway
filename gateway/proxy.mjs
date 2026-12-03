@@ -165,9 +165,21 @@ const server = http.createServer(async (req, res) => {
     }
     if (path.startsWith("/chat")) log(`${path} ${up.status} in=${body ? body.length : 0}B first=${tFirst ? ((tFirst - t0) / 1000).toFixed(1) : "-"}s total=${((Date.now() - t0) / 1000).toFixed(1)}s out=${bytes}B${extra}`);
   } catch (e) {
-    log(`proxy error ${e.message}`);
-    if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: { message: `lumo-proxy: ${e.message}` } }));
+    // A stream cut by Lumo mid-body (undici DOMException "terminated") has already sent
+    // status + headers + partial bytes to the client; appending a 502/500 JSON tail to an
+    // open SSE response is what surfaces to clients as InternalServerError (issue #213).
+    // When bytes have already flowed, close the response cleanly instead: an SSE stream
+    // ending early without [DONE] reads as a truncated answer, which callers retry as a
+    // transient drop. Retrying here would duplicate partial output already delivered.
+    const midStream = tFirst > 0;
+    log(`proxy error ${e.message}${midStream ? ` (mid-stream, ${bytes}B in; closing cleanly)` : ""}`);
+    if (midStream) {
+      try { res.write("\n\n"); } catch {} // terminate any half-written SSE line
+      res.end();
+    } else if (!res.headersSent) {
+      res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: `lumo-proxy: ${e.message}` } }));
+    } else res.end();
   }
 });
 // Refuse to shadow a live proxy on the same port instead of dying with EADDRINUSE:
