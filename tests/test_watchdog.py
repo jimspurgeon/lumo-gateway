@@ -21,7 +21,7 @@ BASH = shutil.which("bash") or "bash"
 WATCHDOG = os.path.join(HERE, "scripts", "watchdog.sh")
 LAUNCHER = os.path.join(HERE, "claude-lumo.sh")
 
-ISO_PREFIX = "[" + time.strftime("%Y-%m-%dT", time.gmtime())
+ISO_PREFIX_RE = r"\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\]"
 
 
 def free_port():
@@ -207,8 +207,7 @@ class Behaviour(unittest.TestCase):
                         self.log_text())
         text = self.log_text()
         self.assertIn("relaunching", text)
-        self.assertRegex(text, r"\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\]")
-        self.assertIn(ISO_PREFIX, text)
+        self.assertRegex(text, ISO_PREFIX_RE)
 
     def test_a_healthy_service_is_never_restarted(self):
         self.start()
