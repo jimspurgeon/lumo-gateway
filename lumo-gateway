@@ -10,6 +10,10 @@ STATE_DIR="${CLAUDE_LUMO_STATE_DIR:-$HOME/.claude-lumo}"
 BASE_URL="http://127.0.0.1:4000"
 KEY_PATH="$STATE_DIR/master.key"
 INSTALL_SH="$SCRIPT_DIR/install.sh"
+UPDATE_SH="$SCRIPT_DIR/update-command.sh"
+UPDATE_SH="$SCRIPT_DIR/update-command.sh"
+REVERT_SH="$SCRIPT_DIR/revert-command.sh"
+UNINSTALL_SH="$SCRIPT_DIR/uninstall.sh"
 FACTS_SH="$SCRIPT_DIR/gateway/setup-facts.sh"
 
 usage() {
@@ -18,9 +22,9 @@ usage: lumo-gateway <command> [args]
 
 Commands:
   setup      Install the gateway (services recipe, litellm.yaml, master key, CLI)
-  update     Update the gateway to the latest release (placeholder)
-  revert     Go back to the previously installed gateway release (placeholder)
-  uninstall  Remove the gateway services and files (placeholder)
+  update     Update the installed gateway to the latest release tag
+  revert     Go back to a previously installed gateway release
+  uninstall  Remove the gateway services and files (asks first)
   api-key    Show the base URL and where the master key lives (never the key)
   status     Service state + gateway health check on :4000
   omp        One-command full install for the omp harness (gateway + omp + wiring + config sync)
@@ -46,16 +50,18 @@ Commands:
       ~/.claude or Claude Code. Safe to re-run.
 
   update
-      Not implemented yet (exit 2). Will move the installed gateway to a
-      newer release tag.
+      Bring the installed gateway to the newest release tag: fetch tags,
+      checkout, re-run the installer (idempotent), and recycle the watchdog.
+      Refuses when the checkout has local changes. On a gateway-only install
+      (~/.lumo-gateway) it targets that checkout.
 
-  revert
-      Not implemented yet (exit 2). Will roll the installed gateway back to
-      the previous release.
+  revert [<version>|last]
+      Roll the installed gateway back to a previous release tag (default: the
+      release before the current one). Same guards as update.
 
   uninstall
-      Not implemented yet (exit 2). Will stop the services and remove the
-      gateway files.
+      Stop the services (WinSW removal needs an elevated shell) and delete the
+      checkout, state dir, and PATH shims. Asks for confirmation first.
 
   api-key
       Prints the base URL and the master key file path. The key value is
@@ -78,12 +84,6 @@ Commands:
 EOF
 }
 
-placeholder() {
-  echo "lumo-gateway $1: not implemented yet" >&2
-  echo "This command lands in a later release of the gateway work." >&2
-  exit 2
-}
-
 cmd_setup() {
   if [ ! -f "$INSTALL_SH" ]; then
     echo "lumo-gateway: install.sh not found next to this script ($SCRIPT_DIR)." >&2
@@ -96,6 +96,55 @@ cmd_setup() {
   # shellcheck source=/dev/null  # shipped next to this script; path varies per install
   . "$FACTS_SH"
   facts_print_sheet
+}
+
+cmd_update() {
+  if [ ! -f "$UPDATE_SH" ]; then
+    echo "lumo-gateway: update-command.sh not found next to this script ($SCRIPT_DIR)." >&2
+    echo "This install predates it; re-run 'lumo-gateway setup' to refresh the checkout." >&2
+    exit 1
+  fi
+  install_dir
+  bash "$UPDATE_SH" "$@"
+}
+
+# The checkout dir update/revert/uninstall target: the gateway-only install
+# (~/.lumo-gateway) when this script lives there, else the full install
+# (~/.claude/lumo). Exported as CLAUDE_LUMO_DIR, which the *-command.sh scripts read.
+install_dir() {
+  local d="${CLAUDE_LUMO_DIR:-}"
+  if [ -z "$d" ] && [ "$SCRIPT_DIR" = "$(cd "$HOME/.lumo-gateway" 2>/dev/null && pwd)" ]; then
+    d="$HOME/.lumo-gateway"
+  fi
+  [ -n "$d" ] && export CLAUDE_LUMO_DIR="$d"
+  return 0
+}
+
+cmd_revert() {
+  if [ ! -f "$REVERT_SH" ]; then
+    echo "lumo-gateway: revert-command.sh not found next to this script ($SCRIPT_DIR)." >&2
+    echo "This install predates it; re-run 'lumo-gateway setup' to refresh the checkout." >&2
+    exit 1
+  fi
+  install_dir
+  bash "$REVERT_SH" "$@"
+}
+
+cmd_uninstall() {
+  if [ ! -f "$UNINSTALL_SH" ]; then
+    echo "lumo-gateway: uninstall.sh not found next to this script ($SCRIPT_DIR)." >&2
+    echo "Clone the repo, then run uninstall.sh from there." >&2
+    exit 1
+  fi
+  # uninstall.sh deletes this checkout too, so confirm before it eats its own CLI.
+  echo "lumo-gateway uninstall will stop the services and remove:"
+  echo "  $SCRIPT_DIR (this checkout)"
+  echo "  ${CLAUDE_LUMO_STATE_DIR:-$HOME/.claude-lumo} (state: key, logs, venv)"
+  echo "  the WinSW services (removal needs an elevated shell)"
+  printf 'Proceed? [y/N] '
+  read -r ans
+  case "$ans" in y|Y|yes|YES) ;; *) echo "Aborted."; exit 1;; esac
+  bash "$UNINSTALL_SH" "$@"
 }
 
 cmd_api_key() {
@@ -157,9 +206,9 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   setup)    cmd_setup "$@";;
-  update)   placeholder "update";;
-  revert)   placeholder "revert";;
-  uninstall) placeholder "uninstall";;
+  update)   cmd_update "$@";;
+  revert)   cmd_revert "$@";;
+  uninstall) cmd_uninstall "$@";;
   api-key)  cmd_api_key;;
   status)   cmd_status;;
   help|--help|-h) cmd_help;;
