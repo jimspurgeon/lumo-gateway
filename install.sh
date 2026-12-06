@@ -389,7 +389,7 @@ if [ "$OS" = "windows" ]; then
   if [ "$_D_REL" = "$_D_FWD" ]; then
     _D_BASH="$_D_FWD"      # D outside HOME: bake the absolute path
   else
-    _D_BASH="%%USERPROFILE%%\\${_D_REL//\//\\}"
+    _D_BASH="%USERPROFILE%\\${_D_REL//\//\\}"
   fi
   printf '@echo off\r\n"C:\\Program Files\\Git\\bin\\bash.exe" "%s\\lumo-gateway" %%*\r\n' "$_D_BASH" > "$BIN/lumo-gateway.cmd"
 fi
@@ -400,7 +400,7 @@ if [ "$GATEWAY_ONLY" = "0" ]; then
   chmod +x "$BIN/claude-lumo"
   # Windows also needs a .cmd wrapper for cmd.exe / PowerShell.
   if [ "$OS" = "windows" ]; then
-    printf '@echo off\r\n"C:\\Program Files\\Git\\bin\\bash.exe" "%%USERPROFILE%%\\.claude\\lumo\\claude-lumo.sh" %%*\r\n' > "$BIN/claude-lumo.cmd"
+    printf '@echo off\r\n"C:\\Program Files\\Git\\bin\\bash.exe" "%s\\.claude\\lumo\\claude-lumo.sh" %%*\r\n' "%USERPROFILE%" > "$BIN/claude-lumo.cmd"
   fi
 fi
 
