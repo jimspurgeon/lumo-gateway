@@ -52,12 +52,17 @@ Commands:
   update
       Bring the installed gateway to the newest release tag: fetch tags,
       checkout, re-run the installer (idempotent), and recycle the watchdog.
-      Refuses when the checkout has local changes. On a gateway-only install
-      (~/.lumo-gateway) it targets that checkout.
+      Refuses when the checkout has local changes, or when it is not at a
+      release tag (development/master checkout: move to a tag or pull
+      manually). Targets THE installed checkout, not the clone this script
+      happens to be run from: ~/.lumo-gateway when the CLI lives there
+      (gateway-only install), otherwise ~/.claude/lumo (or $CLAUDE_LUMO_DIR).
+      After an update, recycle the WinSW services from an elevated shell
+      (Restart-Service LumoGatewayLiteLLM,LumoGatewayProxy) to load new code.
 
   revert [<version>|last]
       Roll the installed gateway back to a previous release tag (default: the
-      release before the current one). Same guards as update.
+      release before the current one). Same guards and target rules as update.
 
   uninstall
       Stop the services (WinSW removal needs an elevated shell) and delete the
