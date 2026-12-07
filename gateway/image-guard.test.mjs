@@ -41,4 +41,8 @@ assert.ok(isBlindImageAnswer(extractSseContent(jsonBody)), "JSON blind answer mu
 const jsonGood = JSON.stringify({ choices: [{ message: { reasoning_content: "I can't render images directly, hmm", content: "The sky is light blue and there is a yellow sun." } }] });
 assert.ok(!isBlindImageAnswer(extractSseContent(jsonGood)), "JSON good answer with hesitant reasoning must not flag");
 
+
+// 2026-12-07 post-restart sweep: this exact answer leaked past 2 retries.
+assert.ok(isBlindImageAnswer("I can't actually see image content — only a text reference was provided."), "adverb-gap form leaked on 22:15 sweep");
+
 console.log("image-guard tests: all pass");

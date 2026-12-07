@@ -48,11 +48,11 @@ const BLIND_PHRASES = [
   "unable to see",
   "not able to see",
   "image reference appears",
-  "came through empty",
   "placeholder",
   "image did not",
   "didn't load",
   "unable to view",
+  "text reference",
 ];
 
 /** True when the answer text is a blind-image reply (model never saw the image). */
@@ -64,7 +64,7 @@ export function isBlindImageAnswer(text) {
   // Single weak phrase is not enough: require either a strong image-specific
   // pattern or two hits (e.g. "not able to see" + "the image").
   if (hits >= 2) return true;
-  return /(?:can(?:'|no)?t|unable to|not able to) (?:see|view|access|render)[^.]{0,40}(?:image|photo|picture|visual)/.test(t)
+  return /(?:can(?:'|no)?t|unable to|not able to) (?:actually |really |genuinely |directly |properly |simply |just )?(?:see|view|access|render)[^.]{0,40}(?:image|photo|picture|visual)/.test(t)
     || /(?:image|photo|picture)[^.]{0,40}(?:was(?:n'?t| not)|did(?:n'?t| not)|has(?:n'?t| not)|does(?:n'?t| not)|(?:do|did) not)[^.]{0,60}(?:included|come through|load|appear|received|show up|seem to)/.test(t);
 }
 
