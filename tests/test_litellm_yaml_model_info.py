@@ -71,9 +71,11 @@ def test_model_info_keys_exist_in_litellm_types():
     """model_info only reaches /v1/models if the keys are fields LiteLLM reads
     (get_model_listing_info picks max_input_tokens/max_output_tokens from the
     merged model_info). Guarded by requires_litellm below; this pure variant at
-    least pins the key names against typos."""
+    least pins the key names against typos.
+    supports_vision (commit 41e9dbe) is a real LiteLLM ModelInfoBase field:
+    omp's discovery keys on it to mark lumo deployments vision-capable."""
     for name in MODELS_WITH_INFO:
-        assert set(_entry(name)["model_info"]) == {"max_input_tokens", "max_output_tokens"}, name
+        assert set(_entry(name)["model_info"]) == {"max_input_tokens", "max_output_tokens", "supports_vision"}, name
 
 
 def test_yaml_registers_the_custom_auth_hook():
