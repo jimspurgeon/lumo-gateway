@@ -31,4 +31,14 @@ assert.equal(extractSseContent("data: garbage\n"), "");
 const mixedSse = `data: {"choices":[{"delta":{"reasoning_content":"I can't render images directly, so I'll check the pixels somehow. Hmm, the image appears to be a simple split. Actually I can see it visually: top half is red."}}]}\n\ndata: {"choices":[{"delta":{"content":"The top half of the image is red and the bottom half is blue."}}]}\n\ndata: [DONE]\n`;
 assert.ok(!isBlindImageAnswer(extractSseContent(mixedSse)), "reasoning mentioning blindness must not flag a correct answer");
 
+
+// 2026-12-07 sweep regressions: leaked phrases and non-SSE JSON bodies.
+assert.ok(isBlindImageAnswer("I'm not able to see the image — it doesn't appear in our conversation."), "doesn't-appear form");
+assert.ok(isBlindImageAnswer("I'm not able to see the image referenced — it doesn't appear in what I received."), "doesn't-appear-received form");
+const jsonBody = JSON.stringify({ choices: [{ message: { content: "I can't see the image you've referenced — no visual content was included." } }] });
+assert.equal(extractSseContent(jsonBody), "I can't see the image you've referenced — no visual content was included.");
+assert.ok(isBlindImageAnswer(extractSseContent(jsonBody)), "JSON blind answer must be detected");
+const jsonGood = JSON.stringify({ choices: [{ message: { reasoning_content: "I can't render images directly, hmm", content: "The sky is light blue and there is a yellow sun." } }] });
+assert.ok(!isBlindImageAnswer(extractSseContent(jsonGood)), "JSON good answer with hesitant reasoning must not flag");
+
 console.log("image-guard tests: all pass");

@@ -65,12 +65,20 @@ export function isBlindImageAnswer(text) {
   // pattern or two hits (e.g. "not able to see" + "the image").
   if (hits >= 2) return true;
   return /(?:can(?:'|no)?t|unable to|not able to) (?:see|view|access|render)[^.]{0,40}(?:image|photo|picture|visual)/.test(t)
-    || /(?:image|photo|picture)[^.]{0,40}(?:was(?:n'?t| not)|did(?:n'?t| not)|has(?:n'?t| not))[^.]{0,60}(?:included|come through|load|appear|received)/.test(t);
+    || /(?:image|photo|picture)[^.]{0,40}(?:was(?:n'?t| not)|did(?:n'?t| not)|has(?:n'?t| not)|does(?:n'?t| not)|(?:do|did) not)[^.]{0,60}(?:included|come through|load|appear|received|show up|seem to)/.test(t);
 }
 
-/** Concatenate assistant content deltas (and reasoning) from an SSE stream. */
+/** Assistant visible content from a chat response: SSE text (data: lines) or
+ *  non-SSE JSON (stream:false) — reasoning is never included. */
 export function extractSseContent(sseText) {
   if (!sseText) return "";
+  if (!sseText.includes("data:")) {
+    try {
+      const d = JSON.parse(sseText);
+      const c = d?.choices?.[0]?.message?.content;
+      return typeof c === "string" ? c : "";
+    } catch { return ""; }
+  }
   let out = "";
   for (const line of sseText.split("\n")) {
     if (!line.startsWith("data:")) continue;
