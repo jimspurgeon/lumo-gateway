@@ -130,8 +130,8 @@ const server = http.createServer(async (req, res) => {
     // bytes (SSE or not) are forwarded verbatim on the final attempt. Non-image
     // requests keep the streaming path unchanged.
     if (body && path.startsWith("/chat") && carriesImage(body)) {
-      let text = null, finalUp = null, sent = undefined;
-      for (let attempt = 0; ; attempt++) {
+      let text = null, finalUp = null, sent = undefined, attempt = 0;
+      for (;; attempt++) {
         const r = await upstreamChat({ upstream, path, method: req.method, body, headers, log, refit: fitter.refit });
         finalUp = r.response; sent = r.sent;
         if (sent !== undefined && sent !== body) body = sent;
@@ -146,6 +146,8 @@ const server = http.createServer(async (req, res) => {
         log(`${path} image-blind answer (attempt ${attempt + 1}); retrying`);
         await new Promise((r2) => setTimeout(r2, 800));
       }
+      if (finalUp.ok && attempt >= IMAGE_BLIND_RETRIES && isBlindImageAnswer(extractSseContent(text)))
+        log(`${path} image_guard exhausted after ${attempt + 1} attempts; forwarding blind answer`);
       const out = {}; finalUp.headers.forEach((v, k) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection"].includes(k)) out[k] = v; });
       if (finalUp.status >= 400) log(`${req.method} ${path} -> ${finalUp.status}`);
       res.writeHead(finalUp.status, out);
