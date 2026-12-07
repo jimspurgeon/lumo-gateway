@@ -22,6 +22,7 @@ import { createToolGuard, escapeDone } from "./tool-guard.mjs";
 import { upstreamChat, retryText } from "./sniffer.mjs";
 import { createContextFit } from "./context-fit.mjs";
 import { chatResponse, isWebSearchRequest, runLumoSearch, webSearchUnavailable } from "./websearch-guard.mjs";
+import { carriesImage, isBlindImageAnswer, extractSseContent, IMAGE_BLIND_RETRIES } from "./image-guard.mjs";
 import { resolveStatePaths, makeHousekeeper } from "./maintenance.mjs";
 
 const UPSTREAM_BASE = process.env.LUMO_UPSTREAM_BASE || "https://lumo.proton.me/api/ai/v1";
@@ -122,6 +123,36 @@ const server = http.createServer(async (req, res) => {
     // a no_db_connection error is retried once with a short backoff (see sniffer.mjs, issue #43).
     let fit = null;
     if (body && path.startsWith("/chat")) ({ body, clamp: fit } = fitter.fit(body));
+    // Image-blind retry: Lumo intermittently drops image parts; ~50% of image
+    // requests answer "I can't see the image" with HTTP 200 (observed 2026-12-07;
+    // see image-guard.mjs). Image requests are rare and small: buffer their
+    // response fully, test it, retry up to IMAGE_BLIND_RETRIES times. The buffered
+    // bytes (SSE or not) are forwarded verbatim on the final attempt. Non-image
+    // requests keep the streaming path unchanged.
+    if (body && path.startsWith("/chat") && carriesImage(body)) {
+      let text = null, finalUp = null, sent = undefined;
+      for (let attempt = 0; ; attempt++) {
+        const r = await upstreamChat({ upstream, path, method: req.method, body, headers, log, refit: fitter.refit });
+        finalUp = r.response; sent = r.sent;
+        if (sent !== undefined && sent !== body) body = sent;
+        text = r.buffered;
+        if (text === null && finalUp.ok && finalUp.body) {
+          // SSE: buffer the whole stream to test the answer.
+          const parts = [];
+          for await (const c of finalUp.body) parts.push(c);
+          text = Buffer.concat(parts).toString();
+        }
+        if (!finalUp.ok || !isBlindImageAnswer(extractSseContent(text)) || attempt >= IMAGE_BLIND_RETRIES) break;
+        log(`${path} image-blind answer (attempt ${attempt + 1}); retrying`);
+        await new Promise((r2) => setTimeout(r2, 800));
+      }
+      const out = {}; finalUp.headers.forEach((v, k) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection"].includes(k)) out[k] = v; });
+      if (finalUp.status >= 400) log(`${req.method} ${path} -> ${finalUp.status}`);
+      res.writeHead(finalUp.status, out);
+      res.end(text ?? null);
+      log(`${path} ${finalUp.status} in=${body ? body.length : 0}B total=${((Date.now() - t0) / 1000).toFixed(1)}s image_guard buffered=${Buffer.byteLength(text ?? "")}B`);
+      return;
+    }
     const { response: up, buffered, errMeta, sent } = await upstreamChat({ upstream, path, method: req.method, body, headers, log, refit: fitter.refit });
     // A refit or a stripped prompt_cache_key changes the request; the tool-guard retry,
     // learn() and the log below must use the one that was actually sent.
