@@ -18,6 +18,20 @@ import { join } from "node:path";
 import { readLumoCredentials } from "./creds.mjs";
 import { createUpstream } from "./upstream.mjs";
 import { addEditHints } from "./edit-hints.mjs";
+
+// Lumo rejects chat requests unless lumo.client_type is set to a value other than "api"
+// (allowed: chat, front_end, frontend, lumo_desktop, lumo_mail, scribe). Fill it in when
+// the client did not send one.
+export function addClientType(body) {
+  try {
+    const d = JSON.parse(body);
+    if (!d || typeof d !== "object" || Array.isArray(d)) return body;
+    const lumo = d.lumo && typeof d.lumo === "object" ? d.lumo : {};
+    if (typeof lumo.client_type === "string" && lumo.client_type && lumo.client_type !== "api") return body;
+    d.lumo = { ...lumo, client_type: process.env.LUMO_CLIENT_TYPE || "chat" };
+    return Buffer.from(JSON.stringify(d));
+  } catch { return body; }
+}
 import { createToolGuard, escapeDone } from "./tool-guard.mjs";
 import { upstreamChat, retryText } from "./sniffer.mjs";
 import { createContextFit } from "./context-fit.mjs";
@@ -101,7 +115,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/health") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: true, creds: !!credsRef.current })); }
   const chunks = []; for await (const c of req) chunks.push(c);
   let body = chunks.length ? Buffer.concat(chunks) : undefined;
-  if (body && path.startsWith("/chat")) body = addEditHints(body);
+  if (body && path.startsWith("/chat")) body = addClientType(addEditHints(body));
   // Claude Code's internal WebSearch delegation (web_search_options): run it on Lumo's own
   // web search and pass the answer on only when it shows a search ran and cites sources;
   // otherwise answer with the unavailability message, so no fabricated sources reach the

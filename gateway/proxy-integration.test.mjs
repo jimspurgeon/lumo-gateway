@@ -119,7 +119,7 @@ test("buffered (non-SSE) chat response is forwarded whole and logged (#50, #43)"
   assert.equal(await res.text(), upstreamBody); // forwarded byte-for-byte
   assert.equal(stub.hits.length, 1, "buffered answers need exactly one upstream hit");
   const log = await newLog();
-  assert.match(log, /\/chat\/completions 200 in=96B first=[\d.]+s total=[\d.]+s out=\d+B/);
+  assert.match(log, /\/chat\/completions 200 in=126B first=[\d.]+s total=[\d.]+s out=\d+B/);
   assert.ok(!log.includes("err="), "no error was involved, so no err= in the log line");
   assert.ok(!log.includes("pong"), "the answer text must never be logged");
 });
@@ -154,7 +154,7 @@ test("no_db_connection response is buffered, retried once with backoff, then for
   const log = await newLog();
   assert.match(log, /type=no_db_connection code=400; retrying once in/); // the 1.5s backoff really ran
   assert.match(log, /first=1\.[56]s total=1\.[56]s/); // NO_DB_RETRY_MS elapsed before the retry went out
-  assert.match(log, /\/chat\/completions 200 in=96B .*err=no_db_connection\/400/);
+  assert.match(log, /\/chat\/completions 200 in=126B .*err=no_db_connection\/400/);
 });
 
 test("only content-type/accept are forwarded upstream; the Lumo login is injected (#50)", async () => {
@@ -187,7 +187,7 @@ test("hop-by-hop upstream headers are stripped from the client response (#50)", 
   assert.equal(res.status, 200);
   assert.equal(text, upstreamBody);
   const log = await newLog();
-  assert.match(log, /\/chat\/completions 200 in=96B first=[\d.]+s total=[\d.]+s out=\d+B/);
+  assert.match(log, /\/chat\/completions 200 in=126B first=[\d.]+s total=[\d.]+s out=\d+B/);
   // The proxy strips the hop-by-hop set before writeHead. Node's own transport
   // still frames the client response (chunked, keep-alive) — but none of the
   // stub's distinctive LEAK values may appear, proving nothing leaked from
@@ -199,4 +199,13 @@ test("hop-by-hop upstream headers are stripped from the client response (#50)", 
 test.after(() => {
   server.close();
   stub.close();
+});
+
+test("chat requests get lumo.client_type set; a valid client value is kept", async () => {
+  const { addClientType } = await import("./proxy.mjs");
+  const out = (b) => JSON.parse(String(addClientType(Buffer.from(JSON.stringify(b)))));
+  assert.deepEqual(out({ model: "m" }).lumo, { client_type: "chat" });
+  assert.deepEqual(out({ lumo: { client_type: "api", x: 1 } }).lumo, { client_type: "chat", x: 1 });
+  assert.deepEqual(out({ lumo: { client_type: "scribe" } }).lumo, { client_type: "scribe" });
+  assert.equal(String(addClientType(Buffer.from("not json"))), "not json");
 });
