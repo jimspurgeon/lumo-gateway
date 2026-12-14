@@ -80,3 +80,53 @@ test("refit declines other errors, garbage and cases with no useful room", () =>
   assert.equal(f.refit(ctxErr(32000, 240000), "not json"), null);
   assert.equal(f.refit(ctxErr(32000, 260700), body(1000)), null);
 });
+
+// ---------------------------------------------------------------------------
+// Local history trim (LUMO_TRIM, default on): over-window bodies lose their
+// oldest whole turns locally; no model request is ever spent on this.
+// ---------------------------------------------------------------------------
+const msgBody = (msgs, extra = {}) => JSON.stringify({ model: "lumo-max", max_tokens: 32000, ...extra, messages: msgs });
+const turn = (n, chars) => [
+  { role: "user", content: "q" + n + " " + "u".repeat(chars) },
+  { role: "assistant", content: "a" + n + " " + "x".repeat(chars) },
+];
+
+test("an over-window body is trimmed locally: oldest turns dropped, system + last user kept", () => {
+  const logs = [];
+  const f = createContextFit({ log: (m) => logs.push(m) });
+  const msgs = [{ role: "system", content: "sys " + "s".repeat(1000) }];
+  for (let i = 1; i <= 120; i++) msgs.push(...turn(i, 3500));
+  const big = msgBody(msgs);
+  const r = f.fit(big);
+  const d = JSON.parse(r.body);
+  assert.ok(Array.isArray(d.messages));
+  assert.equal(d.messages[0].role, "system", "system message kept");
+  assert.deepEqual(d.messages[d.messages.length - 1], msgs[msgs.length - 1], "last user message kept");
+  assert.ok(d.messages.length < msgs.length, "old turns dropped");
+  assert.ok(logs.some((l) => /^trim model=lumo-max dropped=\d+ msgs saved=\d+c$/.test(l)));
+  // Every kept user turn drags its assistant reply: no dangling halves.
+  for (let i = 1; i < d.messages.length; i++) {
+    if (d.messages[i].role === "assistant" && d.messages[i - 1].role !== "user")
+      assert.fail(`dangling assistant at ${i}`);
+    if (d.messages[i].role === "user" && d.messages[i + 1] && d.messages[i + 1].role !== "assistant")
+      assert.fail(`dangling user at ${i}`);
+  }
+});
+
+test("an under-window body is untouched by the trimmer", () => {
+  const f = createContextFit({ log: () => {} });
+  const b = msgBody([...turn(1, 50), { role: "user", content: "latest" }]);
+  assert.deepEqual(f.fit(b), { body: b, clamp: null });
+});
+
+test("LUMO_TRIM=0 disables the trim (falls back to max_tokens clamp only)", () => {
+  process.env.LUMO_TRIM = "0";
+  try {
+    const f = createContextFit({ log: () => {} });
+    const msgs = [{ role: "system", content: "s".repeat(1000) }];
+    for (let i = 1; i <= 120; i++) msgs.push(...turn(i, 3500));
+    const big = msgBody(msgs);
+    const r = f.fit(big);
+    assert.equal(JSON.parse(r.body).messages.length, msgs.length, "no messages dropped");
+  } finally { delete process.env.LUMO_TRIM; }
+});

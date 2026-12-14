@@ -21,7 +21,7 @@ const SAFETY = 1.03; // estimate slack on top of the learned ratio
 const MARGIN = 512;
 const MAX_SESSIONS = 200;
 
-export function createContextFit({ context = CONTEXT_TOKENS } = {}) {
+export function createContextFit({ context = CONTEXT_TOKENS, log = () => {} } = {}) {
   const ratios = new Map(); // prompt_cache_key -> bytes per prompt token, most recent last
 
   const parse = (body) => {
@@ -47,13 +47,45 @@ export function createContextFit({ context = CONTEXT_TOKENS } = {}) {
       ratios.set(key, Buffer.byteLength(body) / promptTokens);
       if (ratios.size > MAX_SESSIONS) ratios.delete(ratios.keys().next().value);
     },
-    // Before sending: cuts max_tokens when the estimated prompt plus the reply would not fit.
+    // Before sending: first drops the oldest non-system whole messages (local history
+    // trim, toggle LUMO_TRIM, default on — no model request is ever spent on this), then
+    // cuts max_tokens when the estimated prompt plus the reply would still not fit.
     // Returns { body, clamp } where clamp is null or { est, from, to } (numbers only).
     fit(body) {
       const d = parse(body);
       const want = d && requested(d);
       if (!(want > 0)) return { body, clamp: null };
-      const est = estimate(Buffer.byteLength(body), keyOf(d));
+      let est = estimate(Buffer.byteLength(body), keyOf(d));
+      if (process.env.LUMO_TRIM !== "0" && Array.isArray(d.messages) && est + want > context) {
+        // Local history trim (no model request ever spent): drop the oldest whole turns,
+        // oldest first, never a system message, never the last user message, until the
+        // request fits. Prevents the oversized-request -> HTTP 400 -> refit-retry path,
+        // which costs an extra upstream request today.
+        const msg = d.messages;
+        let lastUser = -1;
+        for (let i = msg.length - 1; i >= 0; i--) if (msg[i]?.role === "user") { lastUser = i; break; }
+        const drop = new Set();
+        for (let i = 0; i < msg.length; i++) {
+          const m = msg[i];
+          if (!m || m.role === "system" || i === lastUser || drop.has(i)) continue;
+          drop.add(i);
+          // Take the whole turn: a user message drags its assistant reply, and an
+          // assistant message drags the user turn it answered, so no dangling halves.
+          const partner = m.role === "user" ? i + 1 : i - 1;
+          const p = msg[partner];
+          if (p && p.role !== "system" && partner !== lastUser) drop.add(partner);
+          const trial = estimate(Buffer.byteLength(JSON.stringify(withMax({ ...d, messages: msg.filter((_, j) => !drop.has(j)) }, want))), keyOf(d));
+          if (trial + want <= context) break;
+        }
+        if (drop.size) {
+          const kept = msg.filter((_, j) => !drop.has(j));
+          const outBody = withMax({ ...d, messages: kept }, want);
+          const saved = Buffer.byteLength(body) - Buffer.byteLength(outBody);
+          log(`trim model=${d.model || "-"} dropped=${drop.size} msgs saved=${saved}c`);
+          body = outBody;
+          est = estimate(Buffer.byteLength(outBody), keyOf(d));
+        }
+      }
       const room = context - est;
       if (want <= room || room < MIN_OUTPUT_TOKENS) return { body, clamp: null };
       return { body: withMax(d, room), clamp: { est, from: want, to: room } };
