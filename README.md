@@ -377,6 +377,74 @@ findings; `auto` (default when piped) just prints findings; `manual` lists the
 suggested action and command per finding. The full audit always runs when asked; only
 `--suggest` is rate-limited (weekly, silent when no stale data exists).
 
+## Web bridge (OMP)
+
+The gateway also serves the [omp](https://github.com/) harness as a **web-plane bridge**:
+omp talks to the local LiteLLM (`litellm/lumo-max`, `litellm/lumo-lite`), which proxies to
+the same Lumo proxy and out to lumo.proton.me. This plane is metered **per request** —
+Proton allows roughly **1000 requests/day/model** (approximate, daily local-midnight
+reset) — fully separate from the token-metered `lumo-api/*` plane. The default model role
+stays `lumo-api/lumo-lite`; the bridge is used explicitly or walked to by fallback chains.
+
+### Prerequisites
+
+- A logged-in lumo.proton.me session in any supported browser (the proxy reads the
+  credential from the browser's cookie store), or `LUMO_TOKEN`/`LUMO_UID` set in
+  `~/.claude-lumo/.env` as a manual fallback.
+- omp installed (`~/.omp/agent` exists).
+
+### One-command setup / teardown (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/stack-up.ps1
+powershell -ExecutionPolicy Bypass -File scripts/stack-down.ps1
+```
+
+`stack-up` deploys this repo to `~/.claude/lumo` (tracking `master`), checks the Lumo
+login, kills stray listeners on 4000/8790, installs the two WinSW services (one UAC
+prompt), wires omp via `gateway/omp-wire.sh` (idempotent — safe to re-run; it also
+refreshes `LITELLM_MASTER_KEY` in `~/.omp/agent/.env` from the current `master.key`),
+and finishes with `lumo-gateway doctor`. `stack-down` reverses everything: services,
+checkout, state dir, omp wiring, port sweep — and prints a verification summary.
+Non-Windows: run the steps by hand — the supervisor config generator
+(`gateway/install-supervisor.ps1`), `gateway/omp-wire.sh` / `--remove`, and
+`uninstall.sh --yes` are all bash-portable except the WinSW service install.
+
+### Environment knobs
+
+See `.env.example` in the repo for every knob (`LUMO_DAILY_LIMIT`, `LUMO_DEDUPE`,
+`LUMO_TRIM`, ...) with defaults. The **live** `.env` lives in the state dir
+(`~/.claude-lumo/.env`), never in the repo.
+
+### Quota and headroom
+
+```bash
+lumo-gateway quota          # per-model used/limit/headroom (from the proxy's /quota)
+lumo-gateway quota --clear  # escape hatch: drop sticky 429 'exhausted' flags
+lumo-gateway doctor         # 8-point end-to-end check; DOCTOR PASS n/n
+```
+
+The proxy counts **every outgoing wire attempt** for chat requests (retries included —
+that is the billing truth) in `~/.claude-lumo/quota.json`. At 80% of the daily limit it
+logs a once-per-day warning. When the limit is hit (or Lumo answers 429), further
+requests for that model get an immediate 429 naming the reset time — and omp walks its
+`fallbackChains` to the `lumo-api/*` model automatically (`fallbackRevertPolicy:
+cooldown-expiry` brings the bridge back when the budget resets). Two request-saving
+measures run in the proxy: **in-flight dedupe** (concurrent identical chat requests share
+one upstream fetch) and **local history trim** (an oversized prompt loses its oldest
+whole turns locally, instead of spending a request on a guaranteed HTTP 400). Batching a
+turn's tool results into one request is client-side (omp already does this); the gateway
+cannot batch what the client sends.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| 401 "session died" / rejected logins | Log in to lumo.proton.me in any supported browser (keep the tab open), or set `LUMO_TOKEN`/`LUMO_UID` in `~/.claude-lumo/.env`. The error body names the browsers checked. |
+| 429 `daily_limit` from the bridge | Expected at the budget end; omp falls back to `lumo-api/*` by itself. If the 429 was transient, `lumo-gateway quota --clear`. |
+| Wrong-model charges in `lumo-gateway quota` | Quota keys show which model consumed budget; a `lumo-api/*` request never appears (separate provider). |
+| Bridge wired but no thinking probes wanted | The provider is *named* `litellm` (implies the type) with `reasoning: false` + `api: openai-completions` — omp never spends probe requests on thinking-dialect discovery and never calls `/v1/responses`. |
+
 ## Optional extras
 
 ### Resume shim

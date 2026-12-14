@@ -446,11 +446,13 @@ secret ever lands in the terminal or a scrollback buffer:
 | Command | What it does |
 | --- | --- |
 | `setup` | Gateway-only install (runs `install.sh --gateway-only`): checkout, LiteLLM venv, master key, CLI — then prints the fact sheet and walks the clipboard (URL auto-copied, key on Enter; value never printed). Service installation stays a separate elevated step (printed when absent); safe to re-run |
-| `update` | Move to a newer release — not implemented yet (exit 2) |
-| `revert` | Roll back to the previous release — not implemented yet (exit 2) |
-| `uninstall` | Stop/remove the services and files — not implemented yet (exit 2) |
+| `update` | Move to a newer release (runs `update-command.sh` against the installed checkout) |
+| `revert` | Roll back to the previous release (runs `revert-command.sh`) |
+| `uninstall` | Stop/remove the services and files — asks for confirmation first (`--yes` skips) |
 | `api-key` | Prints the base URL (`http://127.0.0.1:4000`) and the master key **file path** — never the key value |
-| `status` | `LumoGatewayLiteLLM` service state + a `:4000` health check |
+| `status` | `LumoGatewayLiteLLM` service state + a `:4000` health check + web-plane quota headroom from the proxy |
+| `doctor` | 8-point end-to-end check (login, services, LiteLLM health/models, proxy health/quota, omp registration, default role); prints `DOCTOR PASS n/n`, exit 0/1 |
+| `quota [--clear]` | Web-plane daily budget per model from the proxy's `/quota`; `--clear` POSTs `/quota/clear` to drop sticky 429 exhaustion flags |
 | `omp` | One-command full install for the omp harness (runs `install-omp-full.sh`): gateway setup + official omp installer + wiring (`models.yml` provider, credential import, default role); safe to re-run |
 | `help` | Full command reference |
 
