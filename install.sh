@@ -38,7 +38,7 @@ PY="python"
 command -v "$PY" >/dev/null 2>&1 || PY="python3"
 
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) OS="windows";;
+  MINGW*|MSYS*|CYGWIN*|Windows_NT*) OS="windows";;
   Darwin)               OS="macos";;
   *)                    OS="linux";;
 esac
