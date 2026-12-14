@@ -223,7 +223,10 @@ cmd_doctor() {
   esac
 
   # (3) LiteLLM liveliness.
-  local code; code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health/liveliness" 2>/dev/null)" || code=000
+  # Windows curl exits 23 writing to the MSYS /dev/null even when it succeeds,
+  # so the body goes to NUL (a device curl understands) with no || fallback:
+  # -w '%{http_code}' already prints 000 when the transfer itself fails.
+  local code; code="$(curl -s -m 5 -o NUL -w '%{http_code}' "$BASE_URL/health/liveliness" 2>/dev/null)"
   [ "$code" = "200" ] && ok "LiteLLM $BASE_URL/health/liveliness -> 200" || bad "LiteLLM $BASE_URL/health/liveliness -> $code"
 
   # (4) LiteLLM models via master key.
@@ -252,9 +255,13 @@ cmd_doctor() {
   # (7) omp registration of both planes.
   if command -v omp >/dev/null 2>&1; then
     local found; found="$(omp models find lumo 2>/dev/null || true)"
+    # omp's `models find` prints table columns, not "provider/id" strings, so
+    # match the ids per provider block: both provider names present, and each
+    # bare id in the litellm and lumo-api tables.
     local missing=""
-    for m in litellm/lumo-max litellm/lumo-lite lumo-api/lumo-max lumo-api/lumo-lite; do
-      case "$found" in *"$m"*) ;; *) missing="$missing $m";; esac
+    [[ "$found" == *litellm* && "$found" == *lumo-api* ]] || missing=" provider"
+    for m in lumo-max lumo-lite; do
+      case "$found" in *"│ $m "*) ;; *) missing="$missing litellm/$m";; esac
     done
     [ -z "$missing" ] && ok "omp models: all four lumo model ids resolve" || bad "omp models missing:$missing"
   else bad "omp CLI not found on PATH"; fi
