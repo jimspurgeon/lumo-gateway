@@ -14,6 +14,22 @@ set -e
 
 S="${CLAUDE_LUMO_STATE_DIR:-$HOME/.claude-lumo}"
 
+# --yes skips the confirmation prompt (scripts/stack-down.ps1 drives this unattended).
+ASSUME_YES=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes|-y) ASSUME_YES=1 ;;
+  esac
+done
+
+# Confirmation prompt (skipped by --yes/-y, or in a piped/non-tty run).
+if [ "$ASSUME_YES" = 0 ] && [ -t 0 ]; then
+  echo "uninstall.sh will stop the services and remove: $HOME/.claude/lumo, $S (state), ~/.lumoservices, PATH shims."
+  printf 'Proceed? [y/N] '
+  read -r ans
+  case "$ans" in y|Y|yes|YES) ;; *) echo "Aborted."; exit 1;; esac
+fi
+
 # Stop the watchdog first (#174): TERM the pidfile's owner (it removes its own
 # pidfile), brief wait, never fail when it is already gone.
 WD_PIDFILE="$S/watchdog.pid"

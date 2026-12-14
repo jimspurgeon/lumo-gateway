@@ -26,7 +26,9 @@ Commands:
   revert     Go back to a previously installed gateway release
   uninstall  Remove the gateway services and files (asks first)
   api-key    Show the base URL and where the master key lives (never the key)
-  status     Service state + gateway health check on :4000
+  status     Service state + gateway health check on :4000 (+ quota headroom)
+  doctor     8-point end-to-end check; prints DOCTOR PASS/FAIL and exits 0/1
+  quota      Show the web-plane daily request budget (from :8790/quota); --clear unblocks a false 429
   omp        One-command full install for the omp harness (gateway + omp + wiring + config sync)
   help       Show this help
 
@@ -82,7 +84,19 @@ Commands:
 
   status
       Reports whether LumoGatewayLiteLLM is running (Windows service state
-      or process probe) and whether the gateway answers on :4000.
+      or process probe), whether the gateway answers on :4000, and the
+      web-plane quota headroom from the proxy on :8790.
+
+  doctor
+      One line per check, then 'DOCTOR PASS n/n' (exit 0) or 'DOCTOR FAIL k/n'
+      (exit 1). Checks: Lumo login, both WinSW services, LiteLLM health and
+      model list, proxy health, proxy quota, omp registration of both planes,
+      and the default model role.
+
+  quota [--clear]
+      Prints the proxy's per-model daily budget snapshot (used/limit/headroom).
+      --clear POSTs /quota/clear to drop the sticky 429 'exhausted' flags —
+      the escape hatch when a 429 was transient, not a real budget end.
 
   help
       This text.
@@ -152,6 +166,120 @@ cmd_uninstall() {
   bash "$UNINSTALL_SH" "$@"
 }
 
+# Fetches the proxy quota snapshot; empty output = proxy unreachable.
+proxy_quota() {
+  curl -s -m 5 "http://127.0.0.1:${LUMO_PROXY_PORT:-8790}/quota" 2>/dev/null
+}
+
+print_quota_lines() {
+  local snap; snap="$(proxy_quota)"
+  [ -n "$snap" ] || { echo "  quota: proxy on :${LUMO_PROXY_PORT:-8790} not answering"; return 0; }
+  # Shell-only rendering (no python dependency): each model object is lifted with one
+  # grep and reduced with two seds; shapes come from gateway/quota.mjs snapshot().
+  local limit resetAt
+  limit="$(sed -n 's/.*"limit":\([0-9]*\).*/\1/p' <<<"$snap" | head -1)"
+  resetAt="$(sed -n 's/.*"resetAt":"\([^"]*\)".*/\1/p' <<<"$snap" | head -1)"
+  echo "  Web-plane budget (per model, resets ${resetAt:-midnight}): limit=${limit:-?}"
+  local obj used rem exh
+  while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    used="$(sed -n 's/.*"used":\([0-9]*\).*/\1/p' <<<"$obj")"
+    rem="$(sed -n 's/.*"remaining":\([0-9]*\).*/\1/p' <<<"$obj")"
+    case "$obj" in *'"exhausted":true'*) exh=" EXHAUSTED";; *) exh="";; esac
+    echo "    $(sed -n 's/^\("[^"]*"\).*/\1/p' <<<"$obj"): ${used:-?}/${limit:-?} (headroom ${rem:-?})$exh"
+  done < <(grep -oE '"[^"]+":\{"used":\{?[0-9]+[^}]*\}' <<<"$snap")
+}
+
+cmd_doctor() {
+  local pass=0 fail=0
+  local PROXY="http://127.0.0.1:${LUMO_PROXY_PORT:-8790}"
+  say()  { printf '%s\n' "$*"; }
+  ok()   { say "  [PASS] $*"; pass=$((pass+1)); }
+  bad()  { say "  [FAIL] $*"; fail=$((fail+1)); }
+
+  # (1) Auth: readLumoCredentials from the installed gateway checkout.
+  local auth_out=1
+  if [ -d "$HOME/.claude/lumo/gateway" ]; then
+    auth_out="$(cd "$HOME/.claude/lumo/gateway" && node -e "import('./creds.mjs').then(m=>{const c=m.readLumoCredentials();console.log(c?'ok '+m.credLabel(c):'no login')})" 2>/dev/null)" || auth_out="no login"
+  else
+    auth_out="gateway checkout missing at ~/.claude/lumo"
+  fi
+  case "$auth_out" in
+    ok\ *) ok "Lumo login: $auth_out" ;;
+    *) bad "Lumo login: $auth_out — log in to lumo.proton.me in any supported browser (keep the tab open), or set LUMO_TOKEN/LUMO_UID in ~/.claude-lumo/.env (see README 'Session died')." ;;
+  esac
+
+  # (2) Services.
+  local svc="unknown"
+  if command -v powershell.exe >/dev/null 2>&1; then
+    svc="$(powershell.exe -NoProfile -Command "(Get-Service LumoGatewayLiteLLM,LumoGatewayProxy -ErrorAction SilentlyContinue | ForEach-Object { \$_.Name + '=' + \$_.Status }) -join ','" 2>/dev/null | tr -d '\r')"
+  elif command -v systemctl >/dev/null 2>&1; then
+    systemctl --user is-active lumo-gateway-litellm.service >/dev/null 2>&1 && svc="litellm=Running" || svc="litellm=inactive"
+    systemctl --user is-active lumo-gateway-proxy.service >/dev/null 2>&1 && svc="$svc,proxy=Running" || svc="$svc,proxy=inactive"
+  fi
+  case "$svc" in
+    *Running*Running*|*Running*,*Running*) ok "Services: $svc" ;;
+    *) bad "Services: ${svc:-not installed} — run scripts/stack-up.ps1" ;;
+  esac
+
+  # (3) LiteLLM liveliness.
+  local code; code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health/liveliness" 2>/dev/null)" || code=000
+  [ "$code" = "200" ] && ok "LiteLLM $BASE_URL/health/liveliness -> 200" || bad "LiteLLM $BASE_URL/health/liveliness -> $code"
+
+  # (4) LiteLLM models via master key.
+  local models="" mk=""
+  if [ -s "$KEY_PATH" ]; then
+    mk="$(tr -d '\r\n' < "$KEY_PATH")"
+    models="$(curl -s -m 5 -H "Authorization: Bearer $mk" "$BASE_URL/v1/models" 2>/dev/null)"
+    case "$models" in
+      *lumo-max*|*lumo-lite*) ok "LiteLLM /v1/models lists bridge models" ;;
+      *) bad "LiteLLM /v1/models missing lumo-max/lumo-lite" ;;
+    esac
+  else bad "Master key missing at $KEY_PATH"; fi
+
+  # (5) Proxy health.
+  local ph; ph="$(curl -s -m 5 "$PROXY/health" 2>/dev/null)"
+  case "$ph" in
+    *'"ok":true'*'"creds":true'*) ok "Proxy $PROXY/health ok:true creds:true" ;;
+    *'"ok":true'*) bad "Proxy $PROXY/health ok:true but no credentials" ;;
+    *) bad "Proxy $PROXY/health not answering" ;;
+  esac
+
+  # (6) Proxy quota endpoint.
+  local q; q="$(proxy_quota)"
+  [ -n "$q" ] && ok "Proxy $PROXY/quota responds" || bad "Proxy $PROXY/quota not answering"
+
+  # (7) omp registration of both planes.
+  if command -v omp >/dev/null 2>&1; then
+    local found; found="$(omp models find lumo 2>/dev/null || true)"
+    local missing=""
+    for m in litellm/lumo-max litellm/lumo-lite lumo-api/lumo-max lumo-api/lumo-lite; do
+      case "$found" in *"$m"*) ;; *) missing="$missing $m";; esac
+    done
+    [ -z "$missing" ] && ok "omp models: all four lumo model ids resolve" || bad "omp models missing:$missing"
+  else bad "omp CLI not found on PATH"; fi
+
+  # (8) Default model role.
+  local dm=""
+  [ -f "$HOME/.omp/agent/config.yml" ] && dm="$(grep -E '^  default:' "$HOME/.omp/agent/config.yml" | head -1 | awk '{print $2}')"
+  case "$dm" in
+    lumo-api/lumo-lite) ok "Default model: $dm" ;;
+    "") bad "Default model role not set in ~/.omp/agent/config.yml" ;;
+    *) bad "Default model is '$dm' (expected lumo-api/lumo-lite)" ;;
+  esac
+
+  say "DOCTOR PASS $pass/$((pass+fail))"
+  [ "$fail" = 0 ]
+}
+
+cmd_quota() {
+  if [ "${1:-}" = "--clear" ]; then
+    local out; out="$(curl -s -m 5 -X POST "http://127.0.0.1:${LUMO_PROXY_PORT:-8790}/quota/clear" 2>/dev/null)"
+    [ -n "$out" ] && echo "Sticky 429 'exhausted' flags cleared." || { echo "quota: proxy not answering; nothing cleared." >&2; return 1; }
+  fi
+  print_quota_lines
+}
+
 cmd_api_key() {
   echo "Base URL:     $BASE_URL"
   echo "Master key:   $KEY_PATH"
@@ -195,6 +323,7 @@ cmd_status() {
   else
     echo "  $BASE_URL$health_path -> no answer (gateway is down; run 'lumo-gateway setup')"
   fi
+  print_quota_lines
 }
 
 cmd_omp() {
@@ -211,6 +340,8 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   setup)    cmd_setup "$@";;
+  doctor)   cmd_doctor "$@";;
+  quota)    cmd_quota "$@";;
   update)   cmd_update "$@";;
   revert)   cmd_revert "$@";;
   uninstall) cmd_uninstall "$@";;
