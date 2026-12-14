@@ -3,7 +3,9 @@
 // a port, hitting the network, or touching the Firefox credential database:
 // every dependency (fetch, credentials, logging, sleep, timeouts) is injected
 // through createUpstream().
+import { createHash } from "node:crypto";
 import { credLabel, isUsableLogin, readAllLumoCredentials, readLumoCredentials } from "./creds.mjs";
+import { localDay } from "./quota.mjs";
 
 // Waits for the first byte of the upstream response before anything is
 // streamed to the client (default 240s, overridable via LUMO_FIRST_BYTE_MS).
@@ -31,7 +33,13 @@ export function createUpstream({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   firstByteMs = Number(process.env.LUMO_FIRST_BYTE_MS || DEFAULT_FIRST_BYTE_MS),
   upstreamBase = "https://lumo.proton.me/api/ai/v1",
+  quota = null, // gateway/quota.mjs instance: per-day per-model wire counter + budget gate
+  sha256 = (s) => createHash("sha256").update(s).digest("hex"),
 } = {}) {
+  // In-flight dedupe (LUMO_DEDUPE, default on): concurrent identical chat requests
+  // share one fetch promise. Sequential requests are never coalesced.
+  const dedupe = process.env.LUMO_DEDUPE !== "0";
+  const inflight = new Map();
   const injectedAll = !!readAllCreds;
   // Callers that inject only readCreds (single login) get a one-element candidate list.
   if (!readAllCreds) readAllCreds = readCreds
@@ -45,6 +53,7 @@ export function createUpstream({
   // Startup/lazy pick: env or login.json short-circuit; browsers are scanned only without them.
   if (!readCreds) readCreds = injectedAll ? () => readAllCreds()[0] ?? null : () => readLumoCredentials();
   const bad = new Set(); // tokens Lumo has rejected with 401 in this process
+  const exhaust429Logged = new Set(); // models already told about a blocked budget today
   let lastChecked = []; // browser labels scanned by the latest candidate read
   let lastTried = 0; // candidates tried by the latest full recovery
 
@@ -56,11 +65,12 @@ export function createUpstream({
     return list.filter((c) => c && c.token && !bad.has(c.token) && !seen.has(c.token) && seen.add(c.token));
   };
 
+  const SESSION_DIED = "Log in to lumo.proton.me in any supported browser (keep the tab open), or set LUMO_TOKEN/LUMO_UID in ~/.claude-lumo/.env — see README 'Session died' section.";
   const rotationError = () => {
     const where = lastChecked.length ? lastChecked.join(", ") : "your browsers";
     return jsonError(401, `lumo-proxy: Lumo rejected every saved login (tried ${lastTried} candidate login(s); checked: ${where}). ` +
       "Lumo probably rotated its login and the browser hasn't flushed the new cookie yet. " +
-      "Reload the lumo.proton.me tab in your browser and retry.");
+      "Reload the lumo.proton.me tab in your browser and retry. " + SESSION_DIED);
   };
 
   // Polls the cookie stores for a login not yet rejected (cookie rotation: the
@@ -77,6 +87,28 @@ export function createUpstream({
   }
 
   return async function upstream(path, method, body, headers) {
+    // Daily-budget bookkeeping, keyed by the request's model ("-": unparsable body).
+    // Every outgoing fetch attempt for POST /chat* is charged here (the wire truth),
+    // before any retry logic decides what else happens.
+    let model = null;
+    if (quota && method === "POST" && path.startsWith("/chat")) {
+      try { model = JSON.parse(body)?.model || "-"; } catch { model = "-"; }
+      if (quota.enforce !== false && quota.isExhausted(model)) {
+        // One log line per model per day, even if every request gets blocked.
+        const onceKey = `${localDay()}:${model}`;
+        const firstToday = !exhaust429Logged.has(onceKey);
+        if (firstToday) exhaust429Logged.add(onceKey);
+        const used = quota.snapshot().models[model]?.used ?? quota.limit;
+        if (firstToday) log(`quota ${model} blocked: daily budget exhausted (${used}/${quota.limit}); no request sent (one line per model per day)`);
+        const reset = new Date(); reset.setHours(24, 0, 0, 0);
+        return new Response(JSON.stringify({
+          error: {
+            message: `Lumo daily request budget for '${model}' is exhausted (${used}/${quota.limit}). Resets at ${reset.toISOString()}. Bridge requests for this model are blocked until then — use lumo-api/lumo-* models, or run \`lumo-gateway quota --clear\` if this 429 was transient.`,
+            type: "daily_limit",
+          },
+        }), { status: 429, headers: { "content-type": "application/json", "retry-after": String(Math.max(1, Math.ceil((reset - Date.now()) / 1000))) } });
+      }
+    }
     // walk: set while THIS request owns the 401 recovery (credsRef.authPoll is its
     // promise; concurrent 401s await it instead of reading the cookie stores again).
     let walk = null, joined = false, followedCurrent = false, rejoins = 0;
@@ -90,7 +122,7 @@ export function createUpstream({
       for (let attempt = 0; ;) {
         if (!walk && !credsRef.current) credsRef.current = readCreds();
         const creds = walk ? walk.current : credsRef.current;
-        if (!creds) return jsonError(401, "lumo-proxy: no Lumo login found in any browser. Log in at lumo.proton.me in your browser.");
+        if (!creds) return jsonError(401, "lumo-proxy: no Lumo login found in any browser. " + SESSION_DIED);
         let res;
         // A login already rejected, or one that cannot go in a header (a mis-decrypted
         // cookie), is never sent: it is handled exactly like a 401 from Lumo.
@@ -99,23 +131,59 @@ export function createUpstream({
           if (unusable) log(`login from ${credLabel(creds)} is not a valid header value; skipped`);
           res = new Response(null, { status: 401 });
         } else try {
-          const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(new Error(`no response from Lumo within ${firstByteMs / 1000}s`)), firstByteMs);
-          try {
-            res = await fetchFn(upstreamBase + path, { method, body, signal: ac.signal, headers: { ...headers, authorization: `Bearer ${creds.token}`, "x-pm-uid": creds.uid } });
-            if (res.ok && res.body) {
-              // Wait for the first body chunk under the same deadline, so a request that Lumo
-              // accepted but never starts answering is retried before anything reaches the client.
-              const reader = res.body.getReader();
-              const first = await reader.read();
-              const rest = new ReadableStream({
-                start(ctrl) { if (!first.done) ctrl.enqueue(first.value); else ctrl.close(); },
-                async pull(ctrl) { const { done, value } = await reader.read(); if (done) ctrl.close(); else ctrl.enqueue(value); },
-                cancel(r) { reader.cancel(r); },
-              });
-              res = new Response(first.done ? null : rest, { status: res.status, headers: res.headers });
+          // One wire attempt: inject the login, send it, wait for the first body chunk
+          // under the first-byte deadline. Shared promise when an identical request is
+          // already in flight (dedupe); both callers get the same Response.
+          const sendOnce = async () => {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(new Error(`no response from Lumo within ${firstByteMs / 1000}s`)), firstByteMs);
+            try {
+              if (model !== null) quota.charge(model); // every outgoing chat attempt counts
+              const r = await fetchFn(upstreamBase + path, { method, body, signal: ac.signal, headers: { ...headers, authorization: `Bearer ${creds.token}`, "x-pm-uid": creds.uid } });
+              if (r.ok && r.body) {
+                // Wait for the first body chunk under the same deadline, so a request that Lumo
+                // accepted but never starts answering is retried before anything reaches the client.
+                const reader = r.body.getReader();
+                const first = await reader.read();
+                const rest = new ReadableStream({
+                  start(ctrl) { if (!first.done) ctrl.enqueue(first.value); else ctrl.close(); },
+                  async pull(ctrl) { const { done, value } = await reader.read(); if (done) ctrl.close(); else ctrl.enqueue(value); },
+                  cancel(rr) { reader.cancel(rr); },
+                });
+                return new Response(first.done ? null : rest, { status: r.status, headers: r.headers });
+              }
+              return r;
+            } finally { clearTimeout(timer); }
+          };
+          if (model !== null && dedupe) {
+            const key = sha256(model + "\n" + body);
+            const pending = inflight.get(key);
+            if (pending) {
+              log(`dedupe: coalescing duplicate ${model} chat request`);
+              // Followers get their own tee() branch of the (first-byte-buffered) body:
+              // a Response can only be consumed once. Await the entry's PROMISE, not the
+              // entry object (a plain object is not thenable).
+              const { status, headers, follower } = await pending.promise;
+              res = new Response(follower, { status, headers: new Headers(headers) });
+            } else {
+              const entry = { promise: null };
+              entry.promise = (async () => {
+                const r = await sendOnce();
+                const hs = {};
+                r.headers.forEach((v, k) => { hs[k] = v; });
+                let mine = null, theirs = null;
+                if (r.body) { [mine, theirs] = r.body.tee(); }
+                // Resolves to the shared descriptor with BOTH tee branches; the leader
+                // and each follower build their own Response from their own branch.
+                return { status: r.status, headers: hs, leader: mine, follower: theirs };
+              })();
+              inflight.set(key, entry);
+              try {
+                const d = await entry.promise;
+                res = new Response(d.leader, { status: d.status, headers: new Headers(d.headers) });
+              } finally { inflight.delete(key); }
             }
-          } finally { clearTimeout(timer); }
+          } else res = await sendOnce();
         } catch (e) {
           if (e instanceof TypeError && /ByteString|header/i.test(String(e.message))) {
             // Not a network failure: fetch refused the login itself. Reject it like a 401.
@@ -190,6 +258,14 @@ export function createUpstream({
           if (winner.uid !== walk.prevUid) log(`401 recovered: the login from ${credLabel(winner)} is a different Lumo account than the previous one`);
           credsRef.current = winner;
           finishWalk(winner);
+        }
+        if (res.status === 429 && model !== null) {
+          // Upstream 429 is read as daily-limit proximity: mark the model exhausted so
+          // this and later requests stop spending retries on it today.
+          quota.setExhausted(model);
+          log(`quota ${model} upstream 429 — treating as daily-limit proximity; blocking for today`);
+          await res.text().catch(() => {});
+          return jsonError(429, `lumo-proxy: Lumo returned 429 for '${model}' — daily request budget likely near its limit; no further bridge requests for this model today. Use lumo-api/lumo-* models.`);
         }
         if (res.status === 429 && attempt < 2) {
           attempt++;

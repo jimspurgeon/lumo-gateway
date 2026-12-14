@@ -2,6 +2,9 @@
 // Tests createUpstream() with fake fetch/credentials: retry policy, 401 token
 // refresh, and that no token value ever reaches errors or log lines.
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createUpstream } from "./upstream.mjs";
 
@@ -101,7 +104,10 @@ test("every candidate rejected: each tried once, then the rotation 401", () => n
   const r = await upstream("/chat/completions", "POST", "b", {});
   assert.equal(r.status, 401);
   assert.equal(f.calls.length, 2); // TOKEN1, then the one other candidate (TOKEN2)
-  assert.match(await r.text(), /tried 2 candidate login/);
+  // The remediation pointer (A3) rides along on the rotation 401.
+  const text = await r.text();
+  assert.match(text, /tried 2 candidate login/);
+  assert.match(text, /keep the tab open/);
 }));
 
 test("401 with a stale same-token re-read polls for the rotated cookie and recovers", async () => {
@@ -170,7 +176,9 @@ test("401 poll gives up after the bounded window and returns the 401", async () 
     const r = await upstream("/chat/completions", "POST", "b", {});
     assert.equal(r.status, 401);
     const text = await r.text();
-    assert.ok(!/token/i.test(text), "401 body must not leak token material");
+    // No actual token MATERIAL (values), and no uid: the word "token" itself is fine —
+    // the remediation text names the LUMO_TOKEN/LUMO_UID env vars.
+    assert.ok(!text.includes(TOKEN1) && !text.includes(TOKEN2) && !/uid-/i.test(text), "401 body must not leak token material");
   } finally { Date.now = orig; }
 });
 
@@ -443,4 +451,109 @@ test("adopting a login from a different account is logged by label only", async 
   });
   await same("/a", "GET", null, {});
   assert.ok(!logs2.some((l) => /different Lumo account/.test(l)));
+});
+
+// ---------------------------------------------------------------------------
+// Web-plane budget + dedupe (upstream.mjs x gateway/quota.mjs)
+// ---------------------------------------------------------------------------
+import { createQuota } from "./quota.mjs";
+
+const quotaSetup = (t = NOW_Q) => {
+  const dir = mkdtempSync(join(tmpdir(), "upstream-quota-"));
+  const q = createQuota({ dir, now: () => t, log: () => {} });
+  return { dir, q };
+};
+const NOW_Q = new Date(2026, 11, 13, 12, 0, 0);
+
+const chatBody = (model = "lumo-max") => JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] });
+
+const mkUpstream = ({ outcomes, quota }) => {
+  const f = fakeFetch(outcomes);
+  const logs = [];
+  const upstream = createUpstream({
+    fetchFn: f.fn, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+    log: (m) => logs.push(m), sleep: async () => {}, quota,
+  });
+  return { f, logs, upstream };
+};
+
+test("every chat POST fetch attempt is charged (retries count per attempt)", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    const { f, upstream } = mkUpstream({ outcomes: [new Error("conn"), res(200)], quota: q });
+    await upstream("/chat/completions", "POST", chatBody(), {});
+    assert.equal(f.calls.length, 2);
+    assert.equal(q.snapshot().models["lumo-max"].used, 2, "both wire attempts charged");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("non-/chat paths are never charged", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    const { upstream } = mkUpstream({ outcomes: [res(200)], quota: q });
+    await upstream("/models", "GET", undefined, {});
+    assert.deepEqual(Object.keys(q.snapshot().models), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("exhausted model: immediate 429 with the budget body, zero fetches", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    q.charge("lumo-max");
+    q.setExhausted("lumo-max");
+    const { f, logs, upstream } = mkUpstream({ outcomes: [], quota: q });
+    const r = await upstream("/chat/completions", "POST", chatBody(), {});
+    assert.equal(r.status, 429);
+    assert.equal(f.calls.length, 0, "no request sent");
+    const body = await r.json();
+    assert.equal(body.error.type, "daily_limit");
+    assert.match(body.error.message, /daily request budget for 'lumo-max' is exhausted \(1\/1000\)/);
+    assert.match(body.error.message, /Resets at/);
+    assert.match(body.error.message, /quota --clear/);
+    assert.ok(Number(r.headers.get("retry-after")) > 0);
+    assert.equal(logs.filter((l) => l.includes("blocked: daily budget exhausted")).length, 1, "one log line per model per day");
+    await upstream("/chat/completions", "POST", chatBody(), {});
+    assert.equal(logs.filter((l) => l.includes("blocked: daily budget exhausted")).length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("upstream 429 marks the model exhausted; no retry attempt is spent", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    const { f, logs, upstream } = mkUpstream({ outcomes: [res(429, '{"error":{"message":"rate"}}')], quota: q });
+    const r = await upstream("/chat/completions", "POST", chatBody(), {});
+    assert.equal(r.status, 429);
+    assert.equal(f.calls.length, 1, "no second attempt for an exhausted model");
+    assert.ok(q.isExhausted("lumo-max"));
+    assert.match(logs.find((l) => l.includes("upstream 429")), /daily-limit proximity; blocking for today/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("dedupe coalesces two concurrent identical chat bodies into one fetch", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    // Slow fetch so the second caller lands while the first is in flight.
+    let calls = 0;
+    const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 50)); return res(200, "shared"); };
+    const logs = [];
+    const upstream = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: (m) => logs.push(m), sleep: async () => {}, quota: q,
+    });
+    const body = chatBody("lumo-lite");
+    const [a, b] = await Promise.all([
+      upstream("/chat/completions", "POST", body, {}),
+      upstream("/chat/completions", "POST", body, {}),
+    ]);
+    assert.equal(calls, 1, "one fetch served both callers");
+    assert.equal(a.status, 200); assert.equal(b.status, 200);
+    assert.equal(await a.text(), "shared"); assert.equal(await b.text(), "shared");
+    assert.equal(q.snapshot().models["lumo-lite"].used, 1);
+    assert.ok(logs.some((l) => l.includes("dedupe: coalescing")));
+    // A sequential identical request is NOT coalesced.
+    calls = 0;
+    const c = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(calls, 1);
+    assert.equal(c.status, 200);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
