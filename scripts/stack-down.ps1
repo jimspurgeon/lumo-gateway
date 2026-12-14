@@ -1,4 +1,4 @@
-# stack-down.ps1: one command to tear the lumo web bridge down on this machine.
+﻿# stack-down.ps1: one command to tear the lumo web bridge down on this machine.
 # Uninstalls the WinSW services (elevated), runs uninstall.sh --yes, unwires omp
 # (--remove), sweeps anything still on 4000/8790, and verifies nothing is left.
 #
