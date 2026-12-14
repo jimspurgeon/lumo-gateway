@@ -320,15 +320,16 @@ cmd_status() {
 
   echo "Gateway health check:"
   local health_path="/health/liveliness"
-  local body
-  if body="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL$health_path" 2>/dev/null)"; then
-    if [ "$body" = "200" ]; then
-      echo "  $BASE_URL$health_path -> HTTP $body (gateway is up)"
-    else
-      echo "  $BASE_URL$health_path -> HTTP $body (answered but not healthy)"
-    fi
-  else
+  # Same Windows-curl/MSYS fix as the doctor probe above: body to NUL, and no
+  # || fallback (curl -w prints 000 itself when the transfer fails), so the
+  # exit-23 quirk can't mask a real HTTP 200 on Windows.
+  local body; body="$(curl -s -m 5 -o NUL -w '%{http_code}' "$BASE_URL$health_path" 2>/dev/null)"
+  if [ "$body" = "200" ]; then
+    echo "  $BASE_URL$health_path -> HTTP $body (gateway is up)"
+  elif [ "$body" = "000" ]; then
     echo "  $BASE_URL$health_path -> no answer (gateway is down; run 'lumo-gateway setup')"
+  else
+    echo "  $BASE_URL$health_path -> HTTP $body (answered but not healthy)"
   fi
   print_quota_lines
 }
