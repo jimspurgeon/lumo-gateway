@@ -171,49 +171,14 @@ fi
 # =====================================================================================
 section "Stage 3/3: wire omp to the gateway (models.yml + credential + default role)"
 
-# --- 3a. Provider entry in models.yml (python yaml round-trip, key never written here) ---
-"$PY" - "$MODELS_YML" "$GATEWAY_BASE_URL" <<'PYEOF'
-import sys, os
-import yaml
-
-path, base_url = sys.argv[1], sys.argv[2]
-data = {}
-if os.path.exists(path):
-    with open(path, encoding="utf-8") as f:
-        content = f.read()
-    if content.strip():
-        data = yaml.safe_load(content) or {}
-
-providers = data.setdefault("providers", {})
-if not isinstance(providers, dict):
-    sys.exit("models.yml: 'providers' is not a mapping; refusing to overwrite.")
-
-litellm = providers.setdefault("litellm", {})
-if not isinstance(litellm, dict):
-    sys.exit("models.yml: providers.litellm is not a mapping; refusing to overwrite.")
-
-changed = []
-if litellm.get("baseUrl") != base_url + "/v1":
-    litellm["baseUrl"] = base_url + "/v1"
-    changed.append("baseUrl=http://" + base_url.rsplit("//", 1)[1] + "/v1")
-
-# models: an empty [] with discovery risks validating as "provider with models and no
-# entries"; a models-free override entry with baseUrl stays valid. So models stay absent —
-# omp's built-in litellm provider knows the model ids already.
-# Also purge any apiKey that might have been written there historically: the key belongs
-# in the credential store, never in a config file (do not overwrite with a new one).
-if litellm.pop("apiKey", None) is not None:
-    changed.append("removed apiKey (key belongs in the credential store)")
-
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w", encoding="utf-8") as f:
-    yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
-
-if changed:
-    print("  models.yml updated: " + ", ".join(changed))
-else:
-    print("  models.yml: litellm provider already wired to the gateway. No changes.")
-PYEOF
+# --- 3a. Provider entry in models.yml (gateway/omp-wire.sh; idempotent round-trip,
+# key never written to yaml — the same script stack-up.ps1 uses) ---
+WIRE_SH=""
+for _cand in "$(dirname "${BASH_SOURCE[0]:-$0}")" "$HOME/.claude/lumo" "$HOME/.lumo-gateway"; do
+  [ -f "$_cand/gateway/omp-wire.sh" ] && WIRE_SH="$_cand/gateway/omp-wire.sh" && break
+done
+[ -n "$WIRE_SH" ] || fail "gateway/omp-wire.sh not found next to this script or in the installed checkout."
+bash "$WIRE_SH" "$(dirname "$MODELS_YML")"
 
 # --- 3b. Credential: master key -> omp's store, via a chmod-600 mktemp file ---
 # The key VALUE never appears in argv, stdout, stderr or trace: it travels
