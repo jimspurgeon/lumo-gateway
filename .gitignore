@@ -2,3 +2,4 @@ __pycache__/
 *.log
 proxy/debug/
 gateway/debug/
+.env

@@ -13,7 +13,7 @@
 //   retried once, else the turn ends with a visible message (see tool-guard.mjs, issue #11).
 // - Adds the closest real text to failed Edit results, so the retry copies it (see edit-hints.mjs).
 import http from "node:http";
-import { appendFileSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync, realpathSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readLumoCredentials } from "./creds.mjs";
 import { createUpstream } from "./upstream.mjs";
@@ -33,6 +33,23 @@ export function addClientType(body) {
   } catch { return body; }
 }
 import { createToolGuard, escapeDone } from "./tool-guard.mjs";
+import { createQuota } from "./quota.mjs";
+
+// Loads KEY=VALUE pairs from <STATE_DIR>/.env into process.env (only when undefined:
+// real environment wins). '#' comments and single/double quotes are stripped; a
+// missing file is a no-op. Lives at module top so every knob below sees it.
+function loadEnvFile(file) {
+  try {
+    const txt = readFileSync(file, "utf8");
+    for (const line of txt.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+      if (!m || line.trim().startsWith("#")) continue;
+      const val = m[2].replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+      if (process.env[m[1]] === undefined) process.env[m[1]] = val;
+    }
+  } catch { /* missing .env is fine */ }
+}
+loadEnvFile(join(resolveStatePaths().stateDir, ".env"));
 import { upstreamChat, retryText } from "./sniffer.mjs";
 import { createContextFit } from "./context-fit.mjs";
 import { chatResponse, isWebSearchRequest, runLumoSearch, webSearchUnavailable } from "./websearch-guard.mjs";
@@ -69,7 +86,8 @@ const credsRef = { current: readLumoCredentials({ log }) }; // mutable: upstream
 housekeep(); // at startup: rotate the log to a single .1 generation, cap the dumps
 log(`start port=${PORT} creds=${credsRef.current ? "ok" : "MISSING"} state=${STATE_DIR}`);
 
-const upstream = createUpstream({ credsRef, log, upstreamBase: UPSTREAM_BASE });
+const quota = createQuota({ dir: STATE_DIR, log }); // per-day per-model wire counter (#web-bridge)
+const upstream = createUpstream({ credsRef, log, upstreamBase: UPSTREAM_BASE, quota });
 
 // Lumo can stream several parallel tool calls in one SSE chunk. LiteLLM's OpenAI->Anthropic
 // translation reads only one tool call per chunk and glues the rest onto it ({..}{..}), which
@@ -100,7 +118,7 @@ function splitToolCallChunks() {
   };
 }
 
-const fitter = createContextFit(); // keeps prompt + max_tokens inside Lumo's window (#65)
+const fitter = createContextFit({ log }); // keeps prompt + max_tokens inside Lumo's window (#65)
 const live = new Map(); // in-flight chat streams, shown at /v1/debug/live
 let nextId = 0;
 
@@ -112,7 +130,19 @@ const server = http.createServer(async (req, res) => {
     const now = Date.now(), rows = [...live.values()].map((r) => ({ id: r.id, model: r.model, secs: Math.round((now - r.t0) / 1000), idle: Math.round((now - r.last) / 1000), bytes: r.bytes, reasoning: r.stats?.reasoning.length ?? 0, content: r.stats?.content ?? 0, tail: r.stats?.reasoning.slice(-400) }));
     res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(rows, null, 1));
   }
-  if (path === "/health") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: true, creds: !!credsRef.current })); }
+  if (path === "/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, creds: !!credsRef.current, quota: quota.snapshot().models }));
+  }
+  if (path === "/quota") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(quota.snapshot())); }
+  if (path === "/quota/clear" && req.method === "POST") {
+    // Escape hatch for a false 429 (`lumo-gateway quota --clear`): clears the exhausted
+    // map only — the used counts stay, they are the wire truth.
+    quota.clearExhausted();
+    log("quota: exhausted flags cleared via /quota/clear");
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify(quota.snapshot()));
+  }
   const chunks = []; for await (const c of req) chunks.push(c);
   let body = chunks.length ? Buffer.concat(chunks) : undefined;
   if (body && path.startsWith("/chat")) body = addClientType(addEditHints(body));
