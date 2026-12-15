@@ -280,14 +280,15 @@ export default function (pi: ExtensionAPI) {
           const web = readJson<WebStore>(dir, "usage-web.json", EMPTY_WEB);
           const api = readJson<ApiStore>(dir, "usage-api.json", EMPTY_API);
           const webLive = await fetchLiveQuota();
-          const limits: Array<{ id: string; label: string; amount: { used: number; limit: number; unit: string } }> = [];
+          const scope = { provider: "litellm" };
+          const limits: Array<{ id: string; label: string; scope: { provider: string }; amount: { used: number; limit: number; unit: string } }> = [];
           for (const model of ["lumo-lite", "lumo-max"]) {
             const { used } = webLive?.[model] ?? lastUsed(web.observations, model);
-            limits.push({ id: `web-${model}`, label: `lumo-${model} web req/day`, amount: { used, limit: 500, unit: "requests" } });
+            limits.push({ id: `web-${model}`, label: `lumo-${model} web req/day`, scope, amount: { used, limit: 500, unit: "requests" } });
           }
           const month = localDay().slice(0, 7);
           for (const model of ["lumo-lite", "lumo-max"]) {
-            limits.push({ id: `api-${model}-usd`, label: `lumo-${model} api mtd usd`, amount: { used: monthToDateSpend(api, model, month), limit: api.anchor.usd ?? 0, unit: "usd" } });
+            limits.push({ id: `api-${model}-usd`, label: `lumo-${model} api mtd usd`, scope, amount: { used: monthToDateSpend(api, model, month), limit: api.anchor.usd ?? 0, unit: "usd" } });
           }
           return { provider: "litellm", fetchedAt: Date.now(), limits };
         },
