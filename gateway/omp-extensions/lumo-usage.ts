@@ -268,7 +268,10 @@ export default function (pi: ExtensionAPI) {
   // requires model metadata; try the usage-only registration and drop it on failure —
   // /lumo-usage remains the guaranteed surface either way.
   try {
-    pi.registerProvider("lumo", {
+    // omp polls native /usage per provider id it knows from models.yml — "litellm"
+    // (log evidence: Usage fetch requested providers:["litellm"]). Registering under
+    // "litellm" plugs both planes into that panel; the command below stays as fallback.
+    pi.registerProvider("litellm", {
       usage: {
         id: "lumo-gateway-usage",
         cacheVersion: "lumo-gateway-1",
@@ -286,7 +289,7 @@ export default function (pi: ExtensionAPI) {
           for (const model of ["lumo-lite", "lumo-max"]) {
             limits.push({ id: `api-${model}-usd`, label: `lumo-${model} api mtd usd`, amount: { used: monthToDateSpend(api, model, month), limit: api.anchor.usd ?? 0, unit: "usd" } });
           }
-          return { provider: "lumo", fetchedAt: Date.now(), limits };
+          return { provider: "litellm", fetchedAt: Date.now(), limits };
         },
       },
     });
