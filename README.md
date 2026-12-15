@@ -1,12 +1,11 @@
-# claude-lumo
+# lumo-gateway
 
 Run AI coding agents on [Proton Lumo](https://proton.me/lumo) through a local
 gateway — no API keys. The gateway speaks the OpenAI protocol (and the Anthropic
 protocol) on one port, so any harness or tool can use it.
 
 Models: `lumo-max` (GLM 5.3) and `lumo-lite` (Qwen 3.5), signed with your Lumo
-login read from your browser's cookie store. Plain `claude` users get the
-claude-lumo launcher that looks and behaves like `claude` on the same models.
+login read from your browser's cookie store.
 
 Details and deep dives: [docs/](docs/).
 
