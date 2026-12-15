@@ -131,7 +131,13 @@ export function recordApi(dir, { model, usage, sessionId, now = Date.now() }) {
 
 export function setAnchor(dir, usd, now = new Date()) {
   const store = readApiStore(dir);
-  store.anchor = { usd, month: localDay(now).slice(0, 7), setAt: now.toISOString() };
+  // `usd` is the CURRENT remaining balance (user reads it off the dashboard).
+  // Snapshot mtd at set time so later readouts subtract only spend accrued since:
+  // remaining = usd - (mtdNow - mtdAtSet). Re-setting the anchor re-baselines.
+  let mtd = 0;
+  const month = localDay(now).slice(0, 7);
+  for (const [day, models] of Object.entries(store.ledgerDays ?? {})) if (day.startsWith(month)) for (const m of Object.values(models)) mtd += m.costUSD ?? 0;
+  store.anchor = { usd, month, setAt: now.toISOString(), mtdAtSet: mtd };
   writeStore(dir, "usage-api.json", store);
 }
 
@@ -230,7 +236,8 @@ export function renderReadout({ web, api, webLive, env = process.env, now = new 
   if (envAnchor != null) {
     lines.push(`  balance ~${fmtMoney(Math.max(0, envAnchor - mtdTotal))} remaining (env anchor ${fmtMoney(envAnchor)}, no live source)`);
   } else if (anchor.usd != null && anchor.month === month) {
-    lines.push(`  balance ~${fmtMoney(Math.max(0, anchor.usd - mtdTotal))} remaining (anchor ${fmtMoney(anchor.usd)}, no live source)`);
+    const mtdSince = Math.max(0, mtdTotal - (anchor.mtdAtSet ?? 0)); // anchors re-baseline at set time
+    lines.push(`  balance ~${fmtMoney(Math.max(0, anchor.usd - mtdSince))} remaining (anchor ${fmtMoney(anchor.usd)} current, no live source)`);
   } else if (anchor.usd != null) {
     lines.push(`  anchor not set for ${month} (last set ${anchor.month})`);
   } else {

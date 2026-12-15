@@ -44,7 +44,7 @@ type UsageLike = {
 type ApiStore = {
   ledgerDays: Record<string, Record<string, { in: number; cached: number; out: number; costUSD: number }>>;
   sessions: Record<string, { started: number; costUSD: number; requests: number }>;
-  anchor: { usd: number | null; month: string | null; setAt: string | null };
+  anchor: { usd: number | null; month: string | null; setAt: string | null; mtdAtSet?: number };
 };
 type WebObservation = { t: number; model: string; used: number; remaining: number };
 type WebStore = { observations: WebObservation[]; wireSeen: Record<string, number> };
@@ -218,7 +218,10 @@ async function renderReadout(): Promise<string> {
   const mtdTotal = ["lumo-lite", "lumo-max"].reduce((sum, m) => sum + monthToDateSpend(api, m, month), 0);
   const envAnchor = process.env.LUMO_BALANCE_ANCHOR_USD != null ? Number(process.env.LUMO_BALANCE_ANCHOR_USD) : null;
   if (envAnchor != null) lines.push(`  balance ~${fmtMoney(Math.max(0, envAnchor - mtdTotal))} remaining (env anchor ${fmtMoney(envAnchor)}, no live source)`);
-  else if (api.anchor.usd != null && api.anchor.month === month) lines.push(`  balance ~${fmtMoney(Math.max(0, api.anchor.usd - mtdTotal))} remaining (anchor ${fmtMoney(api.anchor.usd)}, no live source)`);
+  else if (api.anchor.usd != null && api.anchor.month === month) {
+    const mtdSince = Math.max(0, mtdTotal - (api.anchor.mtdAtSet ?? 0)); // anchors re-baseline at set time
+    lines.push(`  balance ~${fmtMoney(Math.max(0, api.anchor.usd - mtdSince))} remaining (anchor ${fmtMoney(api.anchor.usd)} current, no live source)`);
+  }
   else if (api.anchor.usd != null) lines.push(`  anchor not set for ${month} (last set ${api.anchor.month})`);
   else lines.push("  balance: anchor not set (node gateway/usage.mjs anchor <usd>)");
   if (Object.keys(web.wireSeen).length === 0) {
