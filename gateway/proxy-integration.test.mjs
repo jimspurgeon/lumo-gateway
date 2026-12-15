@@ -65,6 +65,10 @@ process.env.LUMO_PROXY_LOG = LOG;
 process.env.LUMO_TOKEN = "it-test-token";
 process.env.LUMO_UID = "it-test-uid";
 process.env.LUMO_UPSTREAM_BASE = `http://127.0.0.1:${stub.port}`;
+// Byte-identical chat bodies recur across tests; the completed-response memo would
+// replay an earlier test's response and break per-test stub-hit counts. Memo has its
+// own tests (upstream.test.mjs); dedupe is exercised below with concurrent calls.
+process.env.LUMO_MEMO = "0";
 
 const { startServer } = await import("./proxy.mjs");
 // Port 0: the OS assigns a free ephemeral port — immune to races, and this also

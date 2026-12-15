@@ -507,13 +507,13 @@ test("exhausted model: immediate 429 with the budget body, zero fetches", async 
     assert.equal(f.calls.length, 0, "no request sent");
     const body = await r.json();
     assert.equal(body.error.type, "daily_limit");
-    assert.match(body.error.message, /daily request budget for 'lumo-max' is exhausted \(1\/1000\)/);
+    assert.match(body.error.message, /daily request budget for 'lumo-max' is exhausted \(1\/500 internal reserve of 1000\)/);
     assert.match(body.error.message, /Resets at/);
     assert.match(body.error.message, /quota --clear/);
     assert.ok(Number(r.headers.get("retry-after")) > 0);
-    assert.equal(logs.filter((l) => l.includes("blocked: daily budget exhausted")).length, 1, "one log line per model per day");
+    assert.equal(logs.filter((l) => l.includes("blocked: internal reserve exhausted")).length, 1, "one log line per model per day");
     await upstream("/chat/completions", "POST", chatBody(), {});
-    assert.equal(logs.filter((l) => l.includes("blocked: daily budget exhausted")).length, 1);
+    assert.equal(logs.filter((l) => l.includes("blocked: internal reserve exhausted")).length, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -529,10 +529,12 @@ test("upstream 429 marks the model exhausted; no retry attempt is spent", async 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("dedupe coalesces two concurrent identical chat bodies into one fetch", async () => {
+test("dedupe coalesces three concurrent identical chat bodies into one fetch", async () => {
   const { dir, q } = quotaSetup();
+  const oldMemo = process.env.LUMO_MEMO;
+  process.env.LUMO_MEMO = "0"; // dedupe only: memo is covered separately
   try {
-    // Slow fetch so the second caller lands while the first is in flight.
+    // Slow fetch so the other callers land while the first is in flight.
     let calls = 0;
     const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 50)); return res(200, "shared"); };
     const logs = [];
@@ -541,13 +543,14 @@ test("dedupe coalesces two concurrent identical chat bodies into one fetch", asy
       log: (m) => logs.push(m), sleep: async () => {}, quota: q,
     });
     const body = chatBody("lumo-lite");
-    const [a, b] = await Promise.all([
+    const [a, b, c3] = await Promise.all([
+      upstream("/chat/completions", "POST", body, {}),
       upstream("/chat/completions", "POST", body, {}),
       upstream("/chat/completions", "POST", body, {}),
     ]);
-    assert.equal(calls, 1, "one fetch served both callers");
-    assert.equal(a.status, 200); assert.equal(b.status, 200);
-    assert.equal(await a.text(), "shared"); assert.equal(await b.text(), "shared");
+    assert.equal(calls, 1, "one fetch served all three callers");
+    assert.equal(a.status, 200); assert.equal(b.status, 200); assert.equal(c3.status, 200);
+    assert.equal(await a.text(), "shared"); assert.equal(await b.text(), "shared"); assert.equal(await c3.text(), "shared");
     assert.equal(q.snapshot().models["lumo-lite"].used, 1);
     assert.ok(logs.some((l) => l.includes("dedupe: coalescing")));
     // A sequential identical request is NOT coalesced.
@@ -555,5 +558,135 @@ test("dedupe coalesces two concurrent identical chat bodies into one fetch", asy
     const c = await upstream("/chat/completions", "POST", body, {});
     assert.equal(calls, 1);
     assert.equal(c.status, 200);
+    // With memo enabled the sequential retry IS served from cache: exactly one fetch total.
+    process.env.LUMO_MEMO = "1"; // memo is read at createUpstream() time; rebuild
+    const memoUp = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: (m) => logs.push(m), sleep: async () => {}, quota: q,
+    });
+    const m = await memoUp("/chat/completions", "POST", body, {});
+    assert.equal(calls, 2, "the not-coalesced retry above fetched once");
+    assert.equal(m.status, 200);
+    assert.equal(await m.text(), "shared");
+    await new Promise((r) => setTimeout(r, 10));
+    const m2 = await memoUp("/chat/completions", "POST", body, {});
+    assert.equal(calls, 2, "sequential retry served from memo, no fetch");
+    assert.equal(await m2.text(), "shared");
+  } finally {
+    if (oldMemo === undefined) delete process.env.LUMO_MEMO; else process.env.LUMO_MEMO = oldMemo;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("client retry storm is served from memo (LUMO_MEMO_TTL_MS expiry re-fetches)", async () => {
+  const { dir, q } = quotaSetup();
+  const oldMemo = process.env.LUMO_MEMO_TTL_MS;
+  process.env.LUMO_MEMO_TTL_MS = "60000";
+  try {
+    let calls = 0;
+    const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return res(200, "cached-body"); };
+    const logs = [];
+    const upstream = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: (m) => logs.push(m), sleep: async () => {}, quota: q,
+    });
+    const body = chatBody("lumo-lite");
+    const first = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(await first.text(), "cached-body");
+    // Small settle delay: the memo collector drains its branch asynchronously.
+    await new Promise((r) => setTimeout(r, 10));
+    const second = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(calls, 1, "no fetch for the retry");
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), "cached-body");
+    assert.ok(logs.some((l) => l.includes("memo: serving cached")), "memo hit logged");
+    assert.equal(q.snapshot().models["lumo-lite"].used, 1, "memo hit not charged");
+    // Stale memo: TTL 1ms + real wait -> the third identical request fetches again.
+    process.env.LUMO_MEMO_TTL_MS = "1";
+    const upstream2 = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: () => {}, sleep: async () => {}, quota: q,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const third = await upstream2("/chat/completions", "POST", body, {});
+    assert.equal(third.status, 200);
+    assert.equal(calls, 2, "stale memo falls through to a fresh fetch");
+  } finally {
+    if (oldMemo === undefined) delete process.env.LUMO_MEMO_TTL_MS; else process.env.LUMO_MEMO_TTL_MS = oldMemo;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("memo never stores a failed first attempt: 500 then 200 retries internally", async () => {
+  const { dir, q } = quotaSetup();
+  try {
+    let calls = 0;
+    const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 10)); return res(calls === 1 ? 500 : 200, calls === 1 ? "boom" : "fine"); };
+    const logs = [];
+    const upstream = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: (m) => logs.push(m), sleep: async () => {}, quota: q,
+    });
+    const body = chatBody("lumo-lite");
+    const r = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(r.status, 200, "internal retry succeeded");
+    assert.equal(await r.text(), "fine");
+    assert.equal(calls, 2, "both attempts were real fetches");
+    await new Promise((r) => setTimeout(r, 10));
+    const again = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(calls, 2, "the successful retry WAS memoized: served from cache");
+    assert.equal(again.status, 200);
+    assert.equal(await again.text(), "fine");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("three concurrent callers of a bodyless 200 response each get an empty body", async () => {
+  const { dir, q } = quotaSetup();
+  const oldMemo = process.env.LUMO_MEMO;
+  process.env.LUMO_MEMO = "0";
+  try {
+    let calls = 0;
+    const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 50)); return new Response(null, { status: 200 }); };
+    const upstream = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: () => {}, sleep: async () => {}, quota: q,
+    });
+    const body = chatBody("lumo-lite");
+    const [a, b, c] = await Promise.all([
+      upstream("/chat/completions", "POST", body, {}),
+      upstream("/chat/completions", "POST", body, {}),
+      upstream("/chat/completions", "POST", body, {}),
+    ]);
+    assert.equal(calls, 1, "one fetch served all three");
+    for (const r of [a, b, c]) {
+      assert.equal(r.status, 200);
+      assert.equal(await r.text(), "");
+    }
+  } finally {
+    if (oldMemo === undefined) delete process.env.LUMO_MEMO; else process.env.LUMO_MEMO = oldMemo;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("memo disabled with LUMO_MEMO=0: identical sequential bodies always fetch", async () => {
+  const { dir, q } = quotaSetup();
+  const oldMemo = process.env.LUMO_MEMO;
+  process.env.LUMO_MEMO = "0";
+  try {
+    let calls = 0;
+    const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return res(200, "fresh"); };
+    const upstream = createUpstream({
+      fetchFn: slow, credsRef: { current: cred(TOKEN1) }, readCreds: () => cred(TOKEN1),
+      log: () => {}, sleep: async () => {}, quota: q,
+    });
+    const body = chatBody("lumo-lite");
+    const a = await upstream("/chat/completions", "POST", body, {});
+    const b = await upstream("/chat/completions", "POST", body, {});
+    assert.equal(await a.text(), "fresh");
+    assert.equal(await b.text(), "fresh");
+    assert.equal(calls, 2, "no memo: each request fetches");
+  } finally {
+    if (oldMemo === undefined) delete process.env.LUMO_MEMO; else process.env.LUMO_MEMO = oldMemo;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

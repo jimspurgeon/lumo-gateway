@@ -32,7 +32,15 @@ export function createQuota({
   dir,
   log = () => {},
   now = () => new Date(),
+  // serverLimit (LUMO_DAILY_LIMIT, default 1000): the real upstream cap — documentation
+  // surface only (snapshot, `lumo-gateway quota`).
+  // reserveLimit (LUMO_RESERVE_LIMIT, default 500): the INTERNAL gate enforced here, so
+  // automated bridge traffic can never spend the second half of the server's ~1000/day —
+  // the rest is reserved for human web conversations. Both reset at local midnight,
+  // matching the upstream daily reset observed on this machine (captured server 429:
+  // "Resets at 05:00Z" = midnight US Eastern = local midnight here).
   limit = Number(process.env.LUMO_DAILY_LIMIT || 1000),
+  reserveLimit = Number(process.env.LUMO_RESERVE_LIMIT || 500),
   enforce = process.env.LUMO_DAILY_ENFORCE !== "0",
   warnPct = Number(process.env.LUMO_QUOTA_WARN_PCT || 80),
 } = {}) {
@@ -66,6 +74,7 @@ export function createQuota({
 
   return {
     limit,
+    reserveLimit,
     enforce,
     // Counts one outgoing wire attempt. Logs the 80% line once per model per day.
     charge(model) {
@@ -73,14 +82,14 @@ export function createQuota({
       const days = (state.days[day] ||= {});
       days[model] = (days[model] ?? 0) + 1;
       if (warned.has(model)) return persist();
-      if (days[model] >= (limit * warnPct) / 100) {
+      if (days[model] >= (reserveLimit * warnPct) / 100) {
         warned.add(model);
-        log(`quota ${model} ${days[model]}/${limit} (${Math.floor((days[model] / limit) * 100)}%) — daily limit approaching`);
+        log(`quota ${model} ${days[model]}/${reserveLimit} (${Math.floor((days[model] / reserveLimit) * 100)}%) — internal reserve limit approaching`);
       }
       persist();
     },
     isExhausted(model) {
-      return state.exhausted[model] === localDay(now());
+      return state.exhausted[model] === localDay(now()) || usedToday(model) >= reserveLimit;
     },
     // Sticky set per model per day (cleared by the day rolling over or quota --clear).
     setExhausted(model) {
@@ -96,12 +105,12 @@ export function createQuota({
       const t = now();
       const models = {};
       for (const [model, n] of Object.entries(state.days[localDay(t)] ?? {})) {
-        models[model] = { used: n, remaining: Math.max(0, limit - n), exhausted: state.exhausted[model] === localDay(t) };
+        models[model] = { used: n, remaining: Math.max(0, reserveLimit - n), exhausted: state.exhausted[model] === localDay(t) || n >= reserveLimit };
       }
       for (const model of Object.keys(state.exhausted)) {
-        if (!models[model]) models[model] = { used: 0, remaining: limit, exhausted: state.exhausted[model] === localDay(t) };
+        if (!models[model]) models[model] = { used: 0, remaining: reserveLimit, exhausted: state.exhausted[model] === localDay(t) };
       }
-      return { limit, enforce, day: localDay(t), resetAt: nextMidnightISO(t), models };
+      return { limit, reserveLimit, enforce, day: localDay(t), resetAt: nextMidnightISO(t), models };
     },
   };
 }

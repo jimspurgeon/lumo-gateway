@@ -40,6 +40,22 @@ export function createUpstream({
   // share one fetch promise. Sequential requests are never coalesced.
   const dedupe = process.env.LUMO_DEDUPE !== "0";
   const inflight = new Map();
+  // Completed-response memo (LUMO_MEMO, default on, LUMO_MEMO_TTL_MS default 60s):
+  // a client retry storm (e.g. omp retrying ECONNRESET after the response already
+  // arrived) resends a byte-identical body; each resend is a fresh paid wire request.
+  // Memoizing completed responses collapses the storm to one request. Safe because
+  // chat history grows monotonically: a byte-identical request body is necessarily
+  // a retry of the same turn, never a genuinely new one. The TTL bounds staleness.
+  // Only COMPLETED responses are stored (collected after the body ends, never
+  // mid-stream); joining an in-flight request stays dedupe's job.
+  const memoOn = process.env.LUMO_MEMO !== "0";
+  const memoTtl = Number(process.env.LUMO_MEMO_TTL_MS || 60000);
+  const memoMaxBytes = Number(process.env.LUMO_DEDUPE_MAX_BYTES || 2097152);
+  const memo = new Map(); // sha256 key -> { status, headers, chunks, at }
+  const MEMO_MAX_ENTRIES = 64;
+  const streamChunks = (chunks) => new ReadableStream({
+    start(ctrl) { for (const c of chunks) ctrl.enqueue(c.slice()); ctrl.close(); },
+  });
   const injectedAll = !!readAllCreds;
   // Callers that inject only readCreds (single login) get a one-element candidate list.
   if (!readAllCreds) readAllCreds = readCreds
@@ -98,12 +114,13 @@ export function createUpstream({
         const onceKey = `${localDay()}:${model}`;
         const firstToday = !exhaust429Logged.has(onceKey);
         if (firstToday) exhaust429Logged.add(onceKey);
-        const used = quota.snapshot().models[model]?.used ?? quota.limit;
-        if (firstToday) log(`quota ${model} blocked: daily budget exhausted (${used}/${quota.limit}); no request sent (one line per model per day)`);
+        const snap = quota.snapshot();
+        const used = snap.models[model]?.used ?? 0;
+        if (firstToday) log(`quota ${model} blocked: internal reserve exhausted (${used}/${snap.reserveLimit} of server limit ${snap.limit}); no request sent (one line per model per day)`);
         const reset = new Date(); reset.setHours(24, 0, 0, 0);
         return new Response(JSON.stringify({
           error: {
-            message: `Lumo daily request budget for '${model}' is exhausted (${used}/${quota.limit}). Resets at ${reset.toISOString()}. Bridge requests for this model are blocked until then — use lumo-api/lumo-* models, or run \`lumo-gateway quota --clear\` if this 429 was transient.`,
+            message: `Lumo daily request budget for '${model}' is exhausted (${used}/${snap.reserveLimit} internal reserve of ${snap.limit}). Resets at ${reset.toISOString()}. Bridge requests for this model are blocked until then — use lumo-api/lumo-* models, or run \`lumo-gateway quota --clear\` if this 429 was transient.`,
             type: "daily_limit",
           },
         }), { status: 429, headers: { "content-type": "application/json", "retry-after": String(Math.max(1, Math.ceil((reset - Date.now()) / 1000))) } });
@@ -156,26 +173,86 @@ export function createUpstream({
             } finally { clearTimeout(timer); }
           };
           if (model !== null && dedupe) {
-            const key = sha256(model + "\n" + body);
+            // Memo/dedupe key includes path and method: only /chat* bodies flow here,
+            // but a distinct path must never share an entry.
+            const key = sha256(`${method}\n${path}\n${model}\n${body}`);
+            // Completed-response memo: serve a retry storm from cache without a wire request.
+            if (memoOn) {
+              const hit = memo.get(key);
+              if (hit) {
+                if (Date.now() - hit.at < memoTtl) {
+                  log(`memo: serving cached ${model} response (age ${Math.round((Date.now() - hit.at) / 1000)}s)`);
+                  return new Response(streamChunks(hit.chunks), { status: hit.status, headers: new Headers(hit.headers) });
+                }
+                memo.delete(key);
+              }
+            }
             const pending = inflight.get(key);
             if (pending) {
               log(`dedupe: coalescing duplicate ${model} chat request`);
-              // Followers get their own tee() branch of the (first-byte-buffered) body:
-              // a Response can only be consumed once. Await the entry's PROMISE, not the
-              // entry object (a plain object is not thenable).
-              const { status, headers, follower } = await pending.promise;
-              res = new Response(follower, { status, headers: new Headers(headers) });
+              // Followers get their OWN fresh tee() branch of the entry's still-unread
+              // remainder: a Response can only be consumed once, and two followers reading
+              // the same branch would double-read it (500 "Body is unusable"). The read
+              // and replenish happen synchronously in the event loop, so no interleaving.
+              // Await the entry's PROMISE, not the entry object (not thenable).
+              const { status, headers } = await pending.promise;
+              // A bodyless response (some error replies) has no branch to tee; every
+              // follower gets an empty body with the shared status/headers.
+              if (pending.rest) {
+                const [mine2, rest2] = pending.rest.tee();
+                pending.rest = rest2;
+                res = new Response(mine2, { status, headers: new Headers(headers) });
+              } else res = new Response(null, { status, headers: new Headers(headers) });
             } else {
-              const entry = { promise: null };
+              const entry = { promise: null, rest: null };
               entry.promise = (async () => {
                 const r = await sendOnce();
                 const hs = {};
                 r.headers.forEach((v, k) => { hs[k] = v; });
-                let mine = null, theirs = null;
-                if (r.body) { [mine, theirs] = r.body.tee(); }
-                // Resolves to the shared descriptor with BOTH tee branches; the leader
-                // and each follower build their own Response from their own branch.
-                return { status: r.status, headers: hs, leader: mine, follower: theirs };
+                let mine = null; // the leader's own branch (null when the body is empty)
+                if (r.body) {
+                  // Keep ONE unread branch on the entry; every follower tees its own
+                  // pair off it, so any number of callers each get their own body.
+                  // The leader keeps the first branch; the memo collector reads its own
+                  // dedicated tee of the follower branch (a tee branch buffers, so a
+                  // slow collector never blocks the followers; only fully completed
+                  // bodies are ever stored — collection drains after the body ends).
+                  const [leaderBranch, rest] = r.body.tee();
+                  mine = leaderBranch;
+                  let collector = null;
+                  if (memoOn && r.ok) {
+                    // Only successful responses are memoized: a failed first attempt
+                    // (429/5xx/401) must fall through to the internal retry ladder
+                    // below, never poison the cache for the TTL.
+                    [collector, entry.rest] = rest.tee();
+                  } else entry.rest = rest;
+                  if (collector) {
+                    void (async () => {
+                      try {
+                        const chunks = [];
+                        let bytes = 0;
+                        const rdr = collector.getReader();
+                        for (;;) {
+                          const { done, value } = await rdr.read();
+                          if (done) break;
+                          bytes += value.byteLength;
+                          chunks.push(value);
+                        }
+                        if (bytes <= memoMaxBytes) {
+                          memo.set(key, { status: r.status, headers: hs, chunks, at: Date.now() });
+                          if (memo.size > MEMO_MAX_ENTRIES) {
+                            let oldest = null;
+                            for (const e of memo.values()) if (!oldest || e.at < oldest.at) oldest = e;
+                            if (oldest) { for (const [k, v] of memo) if (v === oldest) { memo.delete(k); break; } }
+                          }
+                        }
+                      } catch { /* abandoned body: nothing to memo */ }
+                    })();
+                  }
+                }
+                // Resolves to the shared descriptor; the leader and each follower build
+                // their own Response from their own tee branch.
+                return { status: r.status, headers: hs, leader: mine };
               })();
               inflight.set(key, entry);
               try {

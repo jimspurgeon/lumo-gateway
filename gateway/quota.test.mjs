@@ -32,11 +32,11 @@ test("the 80% warning fires exactly once per model per day", () => {
   const dir = tmp();
   try {
     const logs = [];
-    const q = createQuota({ dir, now: () => NOW, log: (m) => logs.push(m), limit: 100 });
-    for (let i = 0; i < 85; i++) q.charge("lumo-max");
-    const warns = logs.filter((l) => l.includes("daily limit approaching"));
+    const q = createQuota({ dir, now: () => NOW, log: (m) => logs.push(m), limit: 100, reserveLimit: 50 });
+    for (let i = 0; i < 45; i++) q.charge("lumo-max");
+    const warns = logs.filter((l) => l.includes("reserve limit approaching"));
     assert.equal(warns.length, 1);
-    assert.match(warns[0], /quota lumo-max 80\/100 \(80%\)/);
+    assert.match(warns[0], /quota lumo-max 40\/50 \(80%\)/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -82,15 +82,45 @@ test("clearExhausted drops only the exhausted flags (used counts stay)", () => {
 test("snapshot reports used/remaining/exhausted and the next local midnight", () => {
   const dir = tmp();
   try {
-    const q = createQuota({ dir, now: () => NOW, log: () => {}, limit: 1000 });
+    const q = createQuota({ dir, now: () => NOW, log: () => {}, limit: 1000, reserveLimit: 500 });
     q.charge("lumo-lite");
     q.setExhausted("lumo-max");
     const s = q.snapshot();
     assert.equal(s.limit, 1000);
+    assert.equal(s.reserveLimit, 500);
     assert.equal(s.day, "2026-12-13");
     assert.equal(s.resetAt, nextMidnightISO(NOW));
-    assert.deepEqual(s.models["lumo-lite"], { used: 1, remaining: 999, exhausted: false });
-    assert.deepEqual(s.models["lumo-max"], { used: 0, remaining: 1000, exhausted: true });
+    assert.deepEqual(s.models["lumo-lite"], { used: 1, remaining: 499, exhausted: false });
+    assert.deepEqual(s.models["lumo-max"], { used: 0, remaining: 500, exhausted: true });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("default reserve is 500: the gate trips at the 500th charge, warn at 400", () => {
+  const dir = tmp();
+  try {
+    const logs = [];
+    const q = createQuota({ dir, now: () => NOW, log: (m) => logs.push(m) });
+    for (let i = 0; i < 499; i++) q.charge("lumo-lite");
+    assert.equal(q.isExhausted("lumo-lite"), false, "499 is under the reserve");
+    q.charge("lumo-lite");
+    assert.equal(q.isExhausted("lumo-lite"), true, "the 500th charge trips the gate");
+    assert.ok(!logs.some((l) => l.includes("800/500")), "warn fired at 400, not 800");
+    assert.ok(logs.some((l) => l.includes("quota lumo-lite 400/500 (80%)")), "80% of reserve 500");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("LUMO_RESERVE_LIMIT overrides the gate independently of LUMO_DAILY_LIMIT", () => {
+  const dir = tmp();
+  try {
+    const q = createQuota({ dir, now: () => NOW, log: () => {}, limit: 2000, reserveLimit: 250 });
+    for (let i = 0; i < 249; i++) q.charge("lumo-lite");
+    assert.equal(q.isExhausted("lumo-lite"), false);
+    q.charge("lumo-lite");
+    assert.equal(q.isExhausted("lumo-lite"), true);
+    const s = q.snapshot();
+    assert.equal(s.limit, 2000, "server limit unchanged");
+    assert.equal(s.reserveLimit, 250);
+    assert.equal(s.models["lumo-lite"].remaining, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

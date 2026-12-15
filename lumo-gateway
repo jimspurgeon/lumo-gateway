@@ -176,17 +176,18 @@ print_quota_lines() {
   [ -n "$snap" ] || { echo "  quota: proxy on :${LUMO_PROXY_PORT:-8790} not answering"; return 0; }
   # Shell-only rendering (no python dependency): each model object is lifted with one
   # grep and reduced with two seds; shapes come from gateway/quota.mjs snapshot().
-  local limit resetAt
+  local limit reserveLimit resetAt
   limit="$(sed -n 's/.*"limit":\([0-9]*\).*/\1/p' <<<"$snap" | head -1)"
+  reserveLimit="$(sed -n 's/.*"reserveLimit":\([0-9]*\).*/\1/p' <<<"$snap" | head -1)"
   resetAt="$(sed -n 's/.*"resetAt":"\([^"]*\)".*/\1/p' <<<"$snap" | head -1)"
-  echo "  Web-plane budget (per model, resets ${resetAt:-midnight}): limit=${limit:-?}"
+  echo "  Web-plane budget (per model, resets ${resetAt:-midnight}): limit=${limit:-?} — ${reserveLimit:-?} reserved for web conversations"
   local obj used rem exh
   while IFS= read -r obj; do
     [ -n "$obj" ] || continue
     used="$(sed -n 's/.*"used":\([0-9]*\).*/\1/p' <<<"$obj")"
     rem="$(sed -n 's/.*"remaining":\([0-9]*\).*/\1/p' <<<"$obj")"
     case "$obj" in *'"exhausted":true'*) exh=" EXHAUSTED";; *) exh="";; esac
-    echo "    $(sed -n 's/^\("[^"]*"\).*/\1/p' <<<"$obj"): ${used:-?}/${limit:-?} (headroom ${rem:-?})$exh"
+    echo "    $(sed -n 's/^\("[^"]*"\).*/\1/p' <<<"$obj"): ${used:-?}/${reserveLimit:-?} (reserve headroom ${rem:-?}; server limit ${limit:-?})$exh"
   done < <(grep -oE '"[^"]+":\{"used":\{?[0-9]+[^}]*\}' <<<"$snap")
 }
 

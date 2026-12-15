@@ -23,7 +23,7 @@ EXPECTED_DEPLOYMENTS = 4  # lumo-lite, *haiku*, lumo-max, *
 SPEC_RANGES = {
     "stream_timeout": (60, 120),  # stream call timeout, seconds
     "timeout": (30, 60),  # whole non-streaming call, seconds
-    "num_retries": (1, 2),  # router retries per deployment
+    "num_retries": (0, 1),  # 0: proxy retries internally; retry stacking multiplies wire requests
 }
 HAS_LITELLM = importlib.util.find_spec("litellm") is not None
 
@@ -107,4 +107,4 @@ def test_router_keeps_the_deployment_num_retries():
 
     router = Router(model_list=_config()["model_list"], disable_cooldowns=True)
     for deployment in router.get_model_list():
-        assert deployment["litellm_params"].get("num_retries") in (1, 2)
+        assert deployment["litellm_params"].get("num_retries") in (0, 1)

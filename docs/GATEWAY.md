@@ -68,8 +68,8 @@ WinSW. They start at boot and restart themselves if the underlying process dies,
 another harness can connect at any time without starting anything itself. One
 credential caveat: the services run as the LocalSystem account, which cannot read
 Chromium cookie stores, so Chrome users must fall back to the `login.json` file
-described in the
-[README](../README.md) (Firefox users need nothing extra). To set them
+described in
+[docs/CLAUDE-CODE.md](CLAUDE-CODE.md) (Firefox users need nothing extra). To set them
 up, run this from an elevated PowerShell (from the standard install location;
 adjust the path if you cloned elsewhere):
 `powershell -File "$env:USERPROFILE\.claude\lumo\gateway\install-supervisor.ps1" -Install`,
@@ -82,7 +82,7 @@ by hand from the recipes below: [systemd](#always-on-on-linux-systemd) on Linux,
 The claude-lumo launcher remains as a fallback: if it finds the services already
 answering on :4000 and :8790 it just uses them; otherwise it starts the gateway itself
 the old way, so a machine without the services still works (see
-[How it works](../README.md#how-it-works)). When the services are present, the watchdog
+[How it works](CLAUDE-CODE.md#how-it-works)). When the services are present, the watchdog
 stops relaunching processes and only reports problems in its log. The watchdog has no
 401/cookie-expiry logic — that re-auth-and-retry path lives in `gateway/upstream.mjs` (#190):
 on a 401 it walks every login found across browsers and profiles before waiting for a
@@ -459,3 +459,13 @@ secret ever lands in the terminal or a scrollback buffer:
 Exit codes: `0` success, `1` bad/missing command, `2` placeholder ("not implemented
 yet"). Read the key with `cat "$(lumo-gateway api-key | awk '{print $3}')"` — by
 design no subcommand ever prints it.
+
+## Web-plane quota
+
+Web-plane traffic is metered per request: the upstream server allows roughly 1000
+requests/day/model. An **internal reserve of 500/day/model** gates bridge requests
+first (`LUMO_RESERVE_LIMIT`), always leaving ~500 for human web conversations;
+`LUMO_DAILY_LIMIT` stays the server-side cap shown for reference. Both reset at local
+midnight, which matches the upstream daily reset observed on this machine (a captured
+server 429 said "Resets at 05:00Z" = midnight US Eastern = local midnight here).
+`lumo-gateway quota` prints used/reserve plus the server limit.
