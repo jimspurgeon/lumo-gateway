@@ -71,6 +71,8 @@ PYEOF
     sed -i.bak '/^LITELLM_MASTER_KEY=/d' "$ENV_FILE" && rm -f "$ENV_FILE.bak"
     echo "omp-wire: removed LITELLM_MASTER_KEY from $ENV_FILE"
   fi
+  EXT_DST="$AGENT_DIR/extensions/lumo-usage.ts"
+  if [ -f "$EXT_DST" ]; then rm -f "$EXT_DST"; echo "omp-wire: removed $EXT_DST"; fi
   exit 0
 fi
 

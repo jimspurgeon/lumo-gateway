@@ -14,7 +14,7 @@ function Get-Quota {
     (Invoke-RestMethod -Uri "http://127.0.0.1:8790/quota" -TimeoutSec 10).models
 }
 
-foreach ($model in @("lumo-max-web", "lumo-lite-web")) {
+foreach ($model in @("lumo-max", "lumo-lite")) {
     $before = Get-Quota
     $body = @{
         model      = $model
