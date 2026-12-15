@@ -76,6 +76,17 @@ irm https://raw.githubusercontent.com/jimspurgeon/lumo-gateway/master/install-om
 curl -fsSL https://raw.githubusercontent.com/jimspurgeon/lumo-gateway/master/install-omp-full.sh | bash
 ```
 
+## Web-plane budget
+
+This plane is metered **per request** — roughly **1000 requests/day/model**, reset
+at local midnight. An **internal reserve of 500/day/model** gates bridge traffic
+first (`LUMO_RESERVE_LIMIT`), always leaving ~500 for human web conversations;
+`lumo-gateway quota` shows both numbers.
+
+Additionally, identical concurrent requests share one upstream fetch (dedupe) and
+a byte-identical body within 60 s is served from a local memo — retry storms cost
+one request, not ten.
+
 ## Setup / teardown (services)
 
 Windows services (one UAC prompt) and teardown:

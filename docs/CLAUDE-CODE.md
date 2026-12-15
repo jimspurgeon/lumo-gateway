@@ -14,7 +14,7 @@ in `~/.claude`. But the models behind it are Proton Lumo's `lumo-max` (GLM 5.3) 
 
 The status line always shows which one you are on: `[CLAUDE] Opus 5.5` or `[LUMO] lumo-max`.
 
-![claude-lumo working in a terminal](docs/screenshot.png)
+![claude-lumo working in a terminal](screenshot.png)
 
 ## What you get
 
@@ -206,7 +206,7 @@ Each stage is idempotent and prints its progress: gateway setup, the official om
 installer, and wiring (`models.yml` provider, credential import, default role). The
 master-key value is never printed or stored in a config file. Already installed from a
 clone? The same flow runs as `lumo-gateway omp`. Details in
-[docs/GATEWAY.md](docs/GATEWAY.md).
+[GATEWAY.md](GATEWAY.md).
 
 ## Updating and reverting
 
