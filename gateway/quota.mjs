@@ -46,6 +46,7 @@ export function createQuota({
 } = {}) {
   const file = join(dir, "quota.json");
   let warned = new Set(); // models that already got today's 80% line
+  let wireModels = new Set(); // models re-anchored from an authoritative wire count
 
   const load = () => {
     try {
@@ -88,6 +89,20 @@ export function createQuota({
       }
       persist();
     },
+    // Re-anchor from an authoritative wire count (proxy.mjs SSE sniff). Sets today's
+    // counter to the wire value whenever they disagree in either direction (a higher
+    // wire count corrects undercounting from retries/401 candidates; a lower one means
+    // the upstream reset happened). Models re-anchored from the wire get wire:true.
+    reconcile(model, wireUsed) {
+      const day = localDay(now());
+      const days = (state.days[day] ||= {});
+      if (wireUsed === (days[model] ?? 0)) return false;
+      days[model] = wireUsed;
+      wireModels.add(model);
+      warned.delete(model);
+      persist();
+      return true;
+    },
     isExhausted(model) {
       return state.exhausted[model] === localDay(now()) || usedToday(model) >= reserveLimit;
     },
@@ -105,10 +120,10 @@ export function createQuota({
       const t = now();
       const models = {};
       for (const [model, n] of Object.entries(state.days[localDay(t)] ?? {})) {
-        models[model] = { used: n, remaining: Math.max(0, reserveLimit - n), exhausted: state.exhausted[model] === localDay(t) || n >= reserveLimit };
+        models[model] = { used: n, remaining: Math.max(0, reserveLimit - n), exhausted: state.exhausted[model] === localDay(t) || n >= reserveLimit, wire: wireModels.has(model) };
       }
       for (const model of Object.keys(state.exhausted)) {
-        if (!models[model]) models[model] = { used: 0, remaining: reserveLimit, exhausted: state.exhausted[model] === localDay(t) };
+        if (!models[model]) models[model] = { used: 0, remaining: reserveLimit, exhausted: state.exhausted[model] === localDay(t), wire: wireModels.has(model) };
       }
       return { limit, reserveLimit, enforce, day: localDay(t), resetAt: nextMidnightISO(t), models };
     },

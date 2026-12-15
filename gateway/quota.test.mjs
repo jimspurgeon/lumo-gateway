@@ -90,8 +90,8 @@ test("snapshot reports used/remaining/exhausted and the next local midnight", ()
     assert.equal(s.reserveLimit, 500);
     assert.equal(s.day, "2026-12-13");
     assert.equal(s.resetAt, nextMidnightISO(NOW));
-    assert.deepEqual(s.models["lumo-lite"], { used: 1, remaining: 499, exhausted: false });
-    assert.deepEqual(s.models["lumo-max"], { used: 0, remaining: 500, exhausted: true });
+    assert.deepEqual(s.models["lumo-lite"], { used: 1, remaining: 499, exhausted: false, wire: false });
+    assert.deepEqual(s.models["lumo-max"], { used: 0, remaining: 500, exhausted: true, wire: false });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

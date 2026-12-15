@@ -143,3 +143,18 @@ if [ -s "$KEY_PATH" ]; then
 else
   echo "  WARNING: no master key at $KEY_PATH; run 'lumo-gateway setup' first." >&2
 fi
+
+# --- usage extension: install (or refresh) gateway/omp-extensions/lumo-usage.ts ---
+# Idempotent: same file path every run, so omp loads one registration no matter how
+# often this script runs. --remove also drops the installed copy.
+EXT_SRC="$(cd "$(dirname "$0")" && pwd)/omp-extensions/lumo-usage.ts"
+EXT_DST="$AGENT_DIR/extensions/lumo-usage.ts"
+if [ "$MODE" = remove ]; then
+  if [ -f "$EXT_DST" ]; then rm -f "$EXT_DST"; echo "  removed $EXT_DST"; fi
+elif [ -f "$EXT_SRC" ]; then
+  mkdir -p "$AGENT_DIR/extensions"
+  cp -f "$EXT_SRC" "$EXT_DST"
+  echo "  installed usage extension -> $EXT_DST"
+else
+  echo "  WARNING: no extension source at $EXT_SRC; skipping extension install." >&2
+fi

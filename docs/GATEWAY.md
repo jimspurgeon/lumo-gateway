@@ -469,3 +469,20 @@ first (`LUMO_RESERVE_LIMIT`), always leaving ~500 for human web conversations;
 midnight, which matches the upstream daily reset observed on this machine (a captured
 server 429 said "Resets at 05:00Z" = midnight US Eastern = local midnight here).
 `lumo-gateway quota` prints used/reserve plus the server limit.
+
+## Request cost per task type
+
+Proton meters the web plane per request, not per token — measured on lumo-lite,
+2026-12-15; request count depends on conversation structure, not response size.
+
+| Task type | Wire requests | Notes |
+|---|---|---|
+| Single-turn task, any size (greeting → 1500-token code gen, math, 300-word story) | 1 | cap counts turns, not tokens; prompt carries ~1590 bridge-overhead tokens, irrelevant to request count |
+| Streaming variant | 1 | no premium |
+| Multi-turn conversation / tool-agent loop | 1 per assistant exchange | client-owned cadence; tool rounds dominate burn (3-exchange tool task ≈ 5) |
+| N concurrent identical requests (client retry storm) | 1 | in-flight dedupe coalesces (`dedupe: coalescing duplicate` log) |
+| Immediate identical retry after mid-stream abort | 0 for the retry (abort itself charges 1) | LUMO_MEMO serves the completed response from cache |
+| Near-identical body (1 char differs) | 1 fresh fetch | memo keys on exact body — no false hits |
+
+At ~3–5 requests per agent turn-cycle, the 500/day reserve supports roughly
+100–160 agentic task exchanges per day per model.

@@ -34,6 +34,7 @@ export function addClientType(body) {
 }
 import { createToolGuard, escapeDone } from "./tool-guard.mjs";
 import { createQuota } from "./quota.mjs";
+import { recordWeb, recordWireSeen } from "./usage.mjs";
 
 // Loads KEY=VALUE pairs from <STATE_DIR>/.env into process.env (only when undefined:
 // real environment wins). '#' comments and single/double quotes are stripped; a
@@ -87,14 +88,19 @@ housekeep(); // at startup: rotate the log to a single .1 generation, cap the du
 log(`start port=${PORT} creds=${credsRef.current ? "ok" : "MISSING"} state=${STATE_DIR}`);
 
 const quota = createQuota({ dir: STATE_DIR, log }); // per-day per-model wire counter (#web-bridge)
-const upstream = createUpstream({ credsRef, log, upstreamBase: UPSTREAM_BASE, quota });
+// Usage visibility (gateway/usage.mjs): one observation per post-charge snapshot,
+// fire-and-forget, never fails a request.
+const onCharge = (model, used, remaining) => { try { recordWeb(STATE_DIR, model, used, remaining); } catch (e) { log(`usage-web: observation write failed: ${e.message}`); } };
+const upstream = createUpstream({ credsRef, log, upstreamBase: UPSTREAM_BASE, quota, onCharge });
 
 // Lumo can stream several parallel tool calls in one SSE chunk. LiteLLM's OpenAI->Anthropic
 // translation reads only one tool call per chunk and glues the rest onto it ({..}{..}), which
 // Claude Code rejects as invalid tool input. The tool guard holds tool calls back and re-emits
 // them at the end of the stream, one complete call per chunk.
 // Also tallies each stream (reasoning/content size, tool calls, finish reason) for the log line.
-function splitToolCallChunks() {
+const sniffLogged = new Set(); // models whose first wire usage payload was logged
+
+function splitToolCallChunks(reqModel) {
   let buf = "";
   const stats = { reasoning: "", content: 0, tools: 0, finish: "", promptTokens: null };
   const guard = createToolGuard();
@@ -107,6 +113,27 @@ function splitToolCallChunks() {
     if (Array.isArray(calls)) stats.tools += calls.filter((x) => x.id).length;
     if (c?.finish_reason) stats.finish = c.finish_reason;
     if (typeof d.usage?.prompt_tokens === "number") stats.promptTokens = d.usage.prompt_tokens;
+    // Wire limit sniff (usage audit): Proton may attach authoritative request-count /
+    // limit fields to the SSE stream. If ever seen, log once per model and re-anchor
+    // the local quota counter from the wire value.
+    const lim = d.usage ?? d;
+    const fields = {};
+    for (const k of ["used", "remaining", "remaining_limits", "applied_limit_category", "limit"]) {
+      if (lim?.[k] !== undefined) fields[k] = lim[k];
+      else if (k === "used" && lim?.request_count !== undefined) fields[k] = lim.request_count;
+    }
+    if (Object.keys(fields).length && reqModel) {
+      try {
+        const saw = recordWireSeen(STATE_DIR, reqModel, fields);
+        if (!sniffLogged.has(reqModel)) {
+          sniffLogged.add(reqModel);
+          log(`wire usage payload ${reqModel}: ${JSON.stringify(fields)}`);
+        }
+        if (typeof fields.used === "number") {
+          if (quota.reconcile(reqModel, fields.used)) log(`wire usage payload ${reqModel}: re-anchored local quota to wire used=${fields.used}`);
+        }
+      } catch (e) { log(`wire usage sniff failed: ${e.message}`); }
+    }
     return guard.line(line);
   };
   return {
@@ -216,7 +243,7 @@ const server = http.createServer(async (req, res) => {
       if (errMeta) extra = ` err=${errMeta.type}/${errMeta.code}`;
       res.end(buffered);
     } else {
-    const sse = (up.headers.get("content-type") || "").includes("event-stream") ? splitToolCallChunks() : null;
+    const sse = (up.headers.get("content-type") || "").includes("event-stream") ? splitToolCallChunks(model) : null;
     const dec = new TextDecoder();
     const row = { id: ++nextId, model, t0, last: Date.now(), bytes: 0, stats: sse?.stats }; if (sse) live.set(row.id, row);
     try {

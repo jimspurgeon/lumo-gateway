@@ -26,6 +26,10 @@ const jsonError = (status, message) =>
 // - never logs or errors token values (only sources and counts).
 export function createUpstream({
   fetchFn = fetch,
+  // Optional post-charge observer (usage visibility, gateway/usage.mjs): called with
+  // the post-charge quota snapshot values after every wire attempt. Must never throw
+  // or block; wired fire-and-forget at proxy.mjs.
+  onCharge = null,
   credsRef = { current: null },
   readCreds,
   readAllCreds,
@@ -155,7 +159,14 @@ export function createUpstream({
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(new Error(`no response from Lumo within ${firstByteMs / 1000}s`)), firstByteMs);
             try {
-              if (model !== null) quota.charge(model); // every outgoing chat attempt counts
+              if (model !== null) {
+                quota.charge(model); // every outgoing chat attempt counts
+                if (onCharge) {
+                  // Fire-and-forget usage observation; a failed store write must never
+                  // fail (or delay) the request.
+                  try { const snap = quota.snapshot().models[model]; if (snap) onCharge(model, snap.used, snap.remaining); } catch {}
+                }
+              }
               const r = await fetchFn(upstreamBase + path, { method, body, signal: ac.signal, headers: { ...headers, authorization: `Bearer ${creds.token}`, "x-pm-uid": creds.uid } });
               if (r.ok && r.body) {
                 // Wait for the first body chunk under the same deadline, so a request that Lumo
