@@ -79,17 +79,18 @@ export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap, apiFn, 
       const name = msg.params?.name;
       const tool = byName.get(name);
       if (!tool) return rpcError(id, -32602, `unknown tool: ${name}`);
-      let out;
-      try {
-        out = toolResult(tool.run(msg.params?.arguments ?? {}, { apiFn, env }));
-      } catch (err) {
-        return toolError(id, err);
-      }
-      // Allow async run implementations.
-      if (out instanceof Promise) {
-        return out.then(rpcResult.bind(null, id)).catch((err) => toolError(id, err));
-      }
-      return rpcResult(id, out);
+      // NOTE: tool.run may be sync OR async (gate/metrics decorators make every
+      // tool async in production). Await BEFORE toolResult: running toolResult on
+      // a pending Promise stringifies it to "{}" (the empty-result bug).
+      return (async () => {
+        let result;
+        try {
+          result = await tool.run(msg.params?.arguments ?? {}, { apiFn, env });
+        } catch (err) {
+          return toolError(id, err);
+        }
+        return rpcResult(id, toolResult(result));
+      })();
     }
     return rpcError(id, -32601, `method not found: ${msg.method ?? "(none)"}`);
   }

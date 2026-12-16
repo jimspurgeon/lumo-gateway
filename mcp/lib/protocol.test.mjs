@@ -87,3 +87,48 @@ test("tool throw -> isError true, server survives", async () => {
   assert.equal(first.result.content[0].text, "kaputt");
   assert.equal(JSON.parse(lines[1]).id, 2);
 });
+
+test("async tool result (decorated registry) returns text, not {}", async () => {
+  // Regression: the production wiring (harness-server.mjs) wraps every tool with
+  // async decorators before serve(). toolResult() used to stringify the pending
+  // Promise, so EVERY call returned the literal text "{}". Sync-path tests missed
+  // it because they passed unwrapped tools.
+  const asyncEcho = {
+    ...echoTool,
+    name: "async_echo",
+    async run({ text }) { return text; },
+  };
+  const client = new PassThrough();
+  const serverOut = new PassThrough();
+  const chunks = [];
+  serverOut.on("data", (c) => chunks.push(c));
+  const done = serve([asyncEcho], { stdin: client, stdout: serverOut, onLog: () => {} });
+  client.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"async_echo","arguments":{"text":"real result"}}}\n');
+  client.end();
+  await done;
+  const res = JSON.parse(Buffer.concat(chunks).toString("utf8").trim());
+  assert.equal(res.id, 1);
+  assert.equal(res.result.content[0].text, "real result");
+  assert.notEqual(res.result.isError, true);
+});
+
+test("async throwing tool surfaces isError through the same path", async () => {
+  const asyncBoom = {
+    ...echoTool,
+    name: "async_boom",
+    async run() { throw new Error("async kaputt"); },
+  };
+  const client = new PassThrough();
+  const serverOut = new PassThrough();
+  const chunks = [];
+  serverOut.on("data", (c) => chunks.push(c));
+  const done = serve([asyncBoom], { stdin: client, stdout: serverOut, onLog: () => {} });
+  client.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"async_boom","arguments":{}}}\n');
+  client.write('{"jsonrpc":"2.0","id":2,"method":"ping"}\n');
+  client.end();
+  await done;
+  const lines = Buffer.concat(chunks).toString("utf8").trim().split("\n");
+  assert.equal(JSON.parse(lines[0]).result.content[0].text, "async kaputt");
+  assert.equal(JSON.parse(lines[0]).result.isError, true);
+  assert.equal(JSON.parse(lines[1]).id, 2); // server survived
+});
