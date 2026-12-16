@@ -1,6 +1,57 @@
 // Guarded dispatcher: wraps tool.run with gate approval for GUARDED_TOOLS members.
 // Async-aware: the protocol layer already awaits run results.
+// Card wiring: every blocked gate verdict flows through approveGuardedWithCard,
+// the single choke point for the OS-level human channel (corner card), enabled
+// via LUMO_GATE_NATIVE_ASK=1 in the connector env. Fail-closed everywhere.
 import { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine } from "./tools/gate.mjs";
+import { nativeAsk } from "./lib/native-ask.mjs";
+import { ordersDigest } from "./tools/standing-orders.mjs";
+
+// Compose the card body: the action, the gate reason, the model's claims
+// (labeled as claims), and standing-order context.
+function cardBody(tool, verdict, args) {
+  const summary = verdict.summary || (args && args.cmd) || JSON.stringify(args).slice(0, 200);
+  const reason = String(verdict.reason || "").split("; escalate")[0].trim() + ".";
+  const lines = [
+    "GATE ESCALATION - your decision is required.",
+    "",
+    "ACTION (" + tool + "): " + summary,
+    "",
+    "GATE'S REASON:",
+    reason,
+    "",
+    "THE MODEL CLAIMS:",
+    "- task intent: " + ((args && args.task_intent) || "(not stated)"),
+    args && args.force_reason ? "- your prior confirmation: " + args.force_reason : "",
+    "(Claims are the model's words, not yours. Judge them against what you recall of this conversation.)",
+    "",
+    "STANDING ORDERS (yours, verbatim):",
+    ordersDigest(),
+    "",
+    "Allow = this action runs. Deny = it does not.",
+  ].filter(Boolean);
+  return lines.join("\n");
+}
+
+// Single choke point: every blocked gate verdict flows through here when native
+// ask is enabled. Fail-closed: DENY, timeout (AUTO_DENY), or spawn failure (null)
+// all leave the action blocked with the card context appended.
+export async function approveGuardedWithCard(call, opts = {}) {
+  const verdict = await approveGuarded(call, opts);
+  if (verdict.allowed) return verdict;
+  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK !== "1") return verdict;
+  const withSummary = Object.assign({}, verdict, { summary: call.action_summary });
+  const answer = await (opts.askFn || nativeAsk)(cardBody(call.tool, withSummary, call.args), { env: call.env });
+  if (answer === "ALLOW") {
+    return { allowed: true, forced: true, reason: "human allowed via corner card: " + (verdict.reason || "") };
+  }
+  const how = answer === "DENY" ? "explicitly denied" : "no explicit allow recorded";
+  return {
+    allowed: false,
+    forced: false,
+    reason: (verdict.reason || "gate blocked") + " [human consulted via card; " + how + "]",
+  };
+}
 
 export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
   return toolsRegistry.map((tool) => {
@@ -8,7 +59,7 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
     return {
       ...tool,
       async run(args) {
-        const verdict = await approveGuarded({
+        const verdict = await approveGuardedWithCard({
           tool: tool.name,
           args,
           action_summary: summarize(tool.name, args),
@@ -27,9 +78,9 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
   });
 }
 
-// Quarantine hook: called by exec.mjs (once it lands) after building its command
-// line, so any network-touching command taints the session before the gate sees
-// the NEXT guarded call.
+// Quarantine hook: called by exec.mjs after building its command line, so any
+// network-touching command taints the session before the gate sees the NEXT
+// guarded call.
 export function noteCommandForQuarantine(tool, args) {
   if (tool === "run_cmd" && typeof args?.cmd === "string" && commandTouchesNetwork(args.cmd)) {
     setNetworkQuarantine();

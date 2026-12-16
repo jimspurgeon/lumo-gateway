@@ -1,0 +1,49 @@
+// OS-level human ask for gate escalations. Spawns the WPF corner card
+// (ask-window.ps1) with NO shell layer (argument-passed, not interpolated),
+// reads ALLOW / DENY / AUTO_DENY from stdout. Opt-in via LUMO_GATE_NATIVE_ASK=1
+// in the connector env. Fail-closed: spawn error, crash, or timeout => the
+// caller keeps its chat-escalation reason (verdict null/AUTO_DENY).
+import { spawn } from "node:child_process";
+import { writeFile, rm } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+export function nativeAsk(question, { timeoutSec = 180, env = process.env } = {}) {
+  if (env.LUMO_GATE_NATIVE_ASK !== "1") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    (async () => {
+      let bodyFile = null;
+      try {
+        const rnd = Math.random().toString(36).slice(2);
+        bodyFile = join(tmpdir(), "lumo-ask-" + process.pid + "-" + rnd + ".txt");
+        await writeFile(bodyFile, String(question), "utf8");
+        const t = Math.max(30, Number(timeoutSec) || 180);
+        const proc = spawn("powershell", [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", join(HERE, "ask-window.ps1"),
+          "-BodyFile", bodyFile,
+          "-TimeoutSec", String(t),
+        ], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env });
+        let out = "";
+        proc.stdout.on("data", (d) => (out += d));
+        const killer = setTimeout(() => { try { proc.kill(); } catch {} }, (t + 20) * 1000);
+        proc.on("error", () => { clearTimeout(killer); resolve("AUTO_DENY"); });
+        proc.on("close", () => {
+          clearTimeout(killer);
+          const v = out.trim();
+          if (v.endsWith("AUTO_DENY")) resolve("AUTO_DENY");
+          else if (v.includes("ALLOW")) resolve("ALLOW");
+          else if (v.includes("DENY")) resolve("DENY");
+          else resolve("AUTO_DENY");
+        });
+      } catch {
+        resolve("AUTO_DENY");
+      } finally {
+        if (bodyFile) rm(bodyFile, { force: true }).catch(() => {});
+      }
+    })();
+  });
+}
