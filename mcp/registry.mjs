@@ -2,6 +2,7 @@
 import { echoTool } from "./tools/echo.mjs";
 import { READ_TOOLS } from "./tools/fs.mjs";
 import { WRITE_TOOLS } from "./tools/write.mjs";
+import { writeChunkedTool } from "./tools/write-chunked.mjs";
 import { STATE_TOOLS } from "./tools/state.mjs";
 import { CHECKPOINT_TOOLS } from "./tools/checkpoint.mjs";
 import { EXEC_TOOLS } from "./tools/exec.mjs";
@@ -15,6 +16,7 @@ export const REGISTRY = [
   echoTool,
   ...READ_TOOLS,
   ...WRITE_TOOLS,
+  writeChunkedTool,
   ...STATE_TOOLS,
   ...CHECKPOINT_TOOLS,
   ...EXEC_TOOLS,

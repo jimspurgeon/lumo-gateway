@@ -11,6 +11,7 @@ import { chatOnce, extractJson } from "../lib/api.mjs";
 // registry.filter(t => t.mutating) ⊆ GUARDED_TOOLS.
 export const GUARDED_TOOLS = new Set([
   "write_file",
+  "write_chunked",
   "edit_files",
   "apply_patch",
   "run_cmd",
