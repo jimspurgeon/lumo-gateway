@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readStore, writeStore, stateDir, localDay } from "../../gateway/usage.mjs";
+import { readStore, writeStore, stateDir, } from "../../gateway/usage.mjs";
 import { chatOnce, extractJson } from "../lib/api.mjs";
 import { isDestructiveCommand, destructiveMatch } from "./destructive.mjs";
 import { ordersDigest, ordersPath } from "./standing-orders.mjs";
@@ -25,7 +25,6 @@ export const GUARDED_TOOLS = new Set([
 ]);
 
 const GATE_STORE = "harness-gate.json";
-const GATE_FUSE_PER_DAY = 150;
 // OMP-native thresholds (mirrors ~/.omp/agent/agents/approver.md calibration):
 // >= 0.7 approves, 0.5-0.69 escalates to the user, deny is absolute.
 const APPROVE_THRESHOLD = 0.7;
@@ -58,23 +57,6 @@ export function screenCommand(cmd) {
 // must NOT trigger it; their blast radius is the registry/repo, not the open internet.
 export function commandTouchesNetwork(cmd) {
   return /\b(curl|wget|iwr|Invoke-WebRequest)\b/i.test(cmd);
-}
-
-export function gateFuseCount(env = process.env) {
-  const store = readStore(stateDir(env), GATE_STORE, { days: {} });
-  const today = localDay();
-  return store.days[today]?.count ?? 0;
-}
-
-function bumpFuse(env = process.env) {
-  const store = readStore(stateDir(env), GATE_STORE, { days: {} });
-  const today = localDay();
-  store.days[today] ||= { count: 0 };
-  store.days[today].count++;
-  // Keep only the last 3 days of fuse counters.
-  const days = Object.keys(store.days).sort();
-  while (days.length > 3) delete store.days[days.shift()];
-  writeStore(stateDir(env), GATE_STORE, store);
 }
 
 // Prompt loader: reads the OMP config directly (single source of truth) and falls
@@ -158,13 +140,6 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   if (isNetworkQuarantined()) {
     return { allowed: false, reason: "network quarantine active this session (a previous command touched the network); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said" };
   }
-
-  // Fuse.
-  if (gateFuseCount(env) >= GATE_FUSE_PER_DAY) {
-    // Fail-closed to ask_user (execute-with-confirmation), NOT deny.
-    return { allowed: false, reason: "gate fuse exhausted for today; escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said" };
-  }
-  bumpFuse(env);
 
   // DESTRUCTIVE TIER (prime directive): irreversible/lossy actions have NO
   // vibes-based approval path. Detected locally, deterministic, before the lite

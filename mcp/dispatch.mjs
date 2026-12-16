@@ -34,12 +34,12 @@ function cardBody(tool, verdict, args) {
 }
 
 // Single choke point: every blocked gate verdict flows through here when native
-// ask is enabled. Fail-closed: DENY, timeout (AUTO_DENY), or spawn failure (null)
+// ask is on by default (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed: DENY, timeout (AUTO_DENY), or spawn failure (null)
 // all leave the action blocked with the card context appended.
 export async function approveGuardedWithCard(call, opts = {}) {
   const verdict = await approveGuarded(call, opts);
   if (verdict.allowed) return verdict;
-  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK !== "1") return verdict;
+  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK === "0") return verdict;
   const withSummary = Object.assign({}, verdict, { summary: call.action_summary });
   const answer = await (opts.askFn || nativeAsk)(cardBody(call.tool, withSummary, call.args), { env: call.env });
   if (answer === "ALLOW") {

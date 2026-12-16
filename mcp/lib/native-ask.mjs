@@ -1,8 +1,9 @@
 // OS-level human ask for gate escalations. Spawns the WPF corner card
 // (ask-window.ps1) with NO shell layer (argument-passed, not interpolated),
-// reads ALLOW / DENY / AUTO_DENY from stdout. Opt-in via LUMO_GATE_NATIVE_ASK=1
-// in the connector env. Fail-closed: spawn error, crash, or timeout => the
-// caller keeps its chat-escalation reason (verdict null/AUTO_DENY).
+// reads ALLOW / DENY / AUTO_DENY from stdout. ON BY DEFAULT: every blocked gate
+// verdict pops the card (blocks are rare by design). Opt out with
+// LUMO_GATE_NATIVE_ASK=0 for chat-only escalations. Fail-closed: spawn error,
+// crash, or timeout => the caller keeps its blocked verdict.
 import { spawn } from "node:child_process";
 import { writeFile, rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -12,7 +13,7 @@ import { tmpdir } from "node:os";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export function nativeAsk(question, { timeoutSec = 180, env = process.env } = {}) {
-  if (env.LUMO_GATE_NATIVE_ASK !== "1") return Promise.resolve(null);
+  if (env.LUMO_GATE_NATIVE_ASK === "0") return Promise.resolve(null);
   return new Promise((resolve) => {
     (async () => {
       let bodyFile = null;
