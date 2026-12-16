@@ -6,6 +6,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readStore, writeStore, stateDir, localDay } from "../../gateway/usage.mjs";
 import { chatOnce, extractJson } from "../lib/api.mjs";
+import { isDestructiveCommand, destructiveMatch } from "./destructive.mjs";
+import { ordersDigest, ordersPath } from "./standing-orders.mjs";
 
 // Single source of truth: every mutating tool name. A registry lint test asserts
 // registry.filter(t => t.mutating) ⊆ GUARDED_TOOLS.
@@ -164,10 +166,31 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   }
   bumpFuse(env);
 
+  // DESTRUCTIVE TIER (prime directive): irreversible/lossy actions have NO
+  // vibes-based approval path. Detected locally, deterministic, before the lite
+  // approver is ever consulted. Straight to the human channel.
+  const destructive = call.args?.cmd ? destructiveMatch(call.args.cmd) : null;
+  if (destructive) {
+    const forced = call.force === true;
+    if (forced) {
+      const log = readStore(stateDir(env), GATE_STORE, { overrides: [] });
+      log.overrides.push({ tool, at: Date.now(), summary: call.action_summary, reason: (call.reason ?? "(none given)") + " [DESTRUCTIVE-CLASS OVERRIDE]" });
+      writeStore(stateDir(env), GATE_STORE, log);
+      return { allowed: true, forced: true };
+    }
+    return { allowed: false, reason: `DESTRUCTIVE-CLASS ACTION (${destructive}): this command is irreversible/lossy and is never auto-approved, regardless of stated intent. escalate to the user in chat; only re-call with force: true after the user explicitly confirms, quoting them in force_reason. Standing orders from the user may authorize categories of these.` };
+  }
+
+  // Orders-path tampering screen: any shell command naming the standing-orders
+  // file routes to the human channel (layer 2 protection).
+  if (call.tool === "run_cmd" && typeof call.args?.cmd === "string" && call.args.cmd.toLowerCase().includes("harness-standing-orders")) {
+    return { allowed: false, reason: "refused: this command touches the standing-orders file, which only the human writes (via the card popup or CLI). ask the user to record it through their channel if a change is needed." };
+  }
+
   // Obfuscation screening recorded in the pack.
   const flags = call.args?.cmd ? screenCommand(call.args.cmd) : [];
   const pack = buildEvidencePack(call);
-  const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "");
+  const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "") + `\nSTANDING ORDERS FROM THE USER (verbatim, newest first):\n${ordersDigest(env)}`;
 
   let approved, confidence, reason;
   try {
