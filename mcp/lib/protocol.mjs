@@ -2,6 +2,7 @@
 // Wire: newline-delimited JSON-RPC 2.0 over stdin/stdout (UTF-8, one message per line).
 // NOTHING except protocol responses may go to stdout; errors go to stderr / onLog.
 import { VERSION } from "./version.mjs";
+import { INSTRUCTIONS } from "./instructions.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -59,6 +60,7 @@ export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap, apiFn, 
           typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: { name: "lumo-harness", version: VERSION },
+        instructions: INSTRUCTIONS,
       });
     }
     if (msg.method === "ping") return rpcResult(id, {});

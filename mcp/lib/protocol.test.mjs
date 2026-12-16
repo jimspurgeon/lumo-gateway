@@ -25,6 +25,8 @@ test("handshake echoes client protocolVersion and advertises tools", async () =>
   assert.equal(res.result.protocolVersion, "2025-06-18");
   assert.deepEqual(res.result.capabilities, { tools: {} });
   assert.equal(res.result.serverInfo.name, "lumo-harness");
+  assert.ok(typeof res.result.instructions === "string" && res.result.instructions.length > 100, "model-facing instructions present");
+  assert.ok(res.result.instructions.includes("write_chunked"), "instructions teach the chunked-write convention");
 });
 
 test("tools/list returns the registry", async () => {
