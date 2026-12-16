@@ -12,5 +12,7 @@ SHELL: run_cmd uses cmd /c on Windows. Nested quotes get mangled - use single-to
 
 GATE: Mutating tools are screened by an independent approver. Always pass task_intent (one sentence: why this action serves the user's request). If a call is blocked with an escalation message, relay it verbatim to the user in chat; only re-call with force:true AFTER the user explicitly confirms, quoting their confirmation in force_reason. Never force without showing the user the gate's reason first.
 
+PAYLOAD DISCIPLINE (prevents response interruptions): Keep each tool call's arguments SMALL - under ~4KB per call. Split large edit_files batches into several smaller calls rather than one huge one. Use write_chunked for content over 8KB, never write_file. Avoid nested quotes and escapes in run_cmd strings entirely. A corrupted tool-call argument is rejected by the client before it reaches the harness and interrupts the whole response; small payloads make this effectively impossible. If a tool call errors, do not retry with the same oversized payload - re-read the target file and edit in smaller pieces.
+
 DISCIPLINE: snapshot before risky multi-step changes. save_state the plan/progress for anything spanning many steps (survives conversation limits). Check gateway_status before starting long agentic sessions. All paths are relative to the harness root; escapes are refused.
 `.trim();
