@@ -219,7 +219,7 @@ cmd_doctor() {
     systemctl --user is-active lumo-gateway-proxy.service >/dev/null 2>&1 && svc="$svc,proxy=Running" || svc="$svc,proxy=inactive"
   fi
   case "$svc" in
-    *Running*Running*|*Running*,*Running*) ok "Services: $svc" ;;
+    *Running*,*Running*) ok "Services: $svc" ;;
     *) bad "Services: ${svc:-not installed} — run scripts/stack-up.ps1" ;;
   esac
 
