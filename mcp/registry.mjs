@@ -1,0 +1,31 @@
+// Tool registry construction. Tools are added per phase.
+import { echoTool } from "./tools/echo.mjs";
+import { READ_TOOLS } from "./tools/fs.mjs";
+import { WRITE_TOOLS } from "./tools/write.mjs";
+import { STATE_TOOLS } from "./tools/state.mjs";
+import { CHECKPOINT_TOOLS } from "./tools/checkpoint.mjs";
+import { EXEC_TOOLS } from "./tools/exec.mjs";
+import { ADVISOR_TOOLS } from "./tools/advisor.mjs";
+import { GATEWAY_TOOLS } from "./tools/gateway.mjs";
+import { INTEL_TOOLS } from "./tools/intel.mjs";
+import { omptaskStub } from "./tools/delegate.mjs";
+
+// Full registry, phase-ordered. GUARDED_TOOLS (P3) covers every entry with mutating:true.
+export const REGISTRY = [
+  echoTool,
+  ...READ_TOOLS,
+  ...WRITE_TOOLS,
+  ...STATE_TOOLS,
+  ...CHECKPOINT_TOOLS,
+  ...EXEC_TOOLS,
+  ...ADVISOR_TOOLS,
+  ...GATEWAY_TOOLS,
+  ...INTEL_TOOLS,
+  omptaskStub,
+];
+
+export function buildRegistry() {
+  return REGISTRY;
+}
+
+export { echoTool };
