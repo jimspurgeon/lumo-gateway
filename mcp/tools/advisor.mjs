@@ -18,13 +18,14 @@ function disabled() {
   return { isError: true, error: "advisor disabled; set LUMO_HARNESS_ADVISE_ON=1 to enable" };
 }
 
-async function advise(kind, body) {
-  if (process.env.LUMO_HARNESS_ADVISE_ON !== "1") return disabled();
-  const { content } = await chatOnce({
+async function advise(kind, body, { apiFn, env = process.env } = {}) {
+  if (env.LUMO_HARNESS_ADVISE_ON !== "1") return disabled();
+  const { content } = await (apiFn ?? chatOnce)({
     messages: [
       { role: "system", content: advisorPrompt() },
       { role: "user", content: `Review this ${kind}:\n\n${body}` },
     ],
+    env,
   });
   return content;
 }
@@ -37,8 +38,8 @@ export const advisePlanTool = {
     properties: { plan: { type: "string" } },
     required: ["plan"],
   },
-  run({ plan }) {
-    return advise("plan", plan);
+  run({ plan }, opts) {
+    return advise("plan", plan, opts);
   },
 };
 
@@ -50,8 +51,8 @@ export const adviseDiffTool = {
     properties: { diff: { type: "string" } },
     required: ["diff"],
   },
-  run({ diff }) {
-    return advise("patch", diff);
+  run({ diff }, opts) {
+    return advise("patch", diff, opts);
   },
 };
 

@@ -84,8 +84,11 @@ After a week of real use, compare rounds-per-task against the bridge baseline.
 
 ## Testing
 
-From the repo root:
-`node --test mcp/registry.test.mjs "mcp/tools/*.test.mjs" "mcp/lib/*.test.mjs"`
+Windows (glob patterns do not expand in cmd.exe — list the files explicitly or use the npm script):
+
+- `npm test` (recommended; package.json script lists all mcp test files)
+- or explicit: `node --test mcp/registry.test.mjs mcp/lib/protocol.test.mjs mcp/tools/*.test.mjs` (in a shell that expands globs, e.g. PowerShell 7+; in cmd.exe use `npm test`)
+
 — zero network (gate/advisor/api are mocked or env-gated), temp dirs only.
 
 ## Final cutover (user-executed)

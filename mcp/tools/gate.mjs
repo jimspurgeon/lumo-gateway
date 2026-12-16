@@ -46,9 +46,12 @@ export function screenCommand(cmd) {
 }
 
 // Network-touching commands set the sticky quarantine (dispatcher responsibility,
-// exposed here so the dispatcher has one predicate).
+// exposed here so the dispatcher has one predicate). Deliberately NARROW: only
+// arbitrary-download primitives (curl/wget/iwr/Invoke-WebRequest) taint the session.
+// Package-manager installs (npm/pip) and git push are normal workflow traffic and
+// must NOT trigger it; their blast radius is the registry/repo, not the open internet.
 export function commandTouchesNetwork(cmd) {
-  return /\b(curl|wget|iwr|Invoke-WebRequest|Invoke-RestMethod|Invoke-RestMethod|npm\s+(?:install|ci|publish)|git\s+push|pip\s+install)\b/i.test(cmd);
+  return /\b(curl|wget|iwr|Invoke-WebRequest)\b/i.test(cmd);
 }
 
 export function gateFuseCount(env = process.env) {

@@ -17,21 +17,42 @@ test("advisor disabled without LUMO_HARNESS_ADVISE_ON=1", async () => {
 });
 
 test("advisor calls chatOnce when enabled (mocked api)", async () => {
+  const prev = process.env.LUMO_HARNESS_ADVISE_ON;
   process.env.LUMO_HARNESS_ADVISE_ON = "1";
   let captured;
   const fake = async (req) => {
     captured = req;
     return { content: "no blockers", usage: { prompt_tokens: 10, completion_tokens: 2 } };
   };
-  const orig = (await import("../lib/api.mjs")).MODEL;
-  // advisor.mjs imports chatOnce directly; inject via env-free seam: temporarily
-  // stub fetch to prove one call happens and no throw.
-  const out = await advisePlanTool.run({ plan: "step 1 then step 2" });
-  // Without a real key the call throws -> surfaced as tool error. Assert the
-  // error mentions the missing key (proves the call was attempted, not disabled).
-  if (out.isError) assert.ok(String(out.error).includes("LUMO_API_KEY") || String(out.error).length > 0);
-  else assert.ok(typeof out === "string");
-  void captured; void fake; void orig;
+  try {
+    const out = await advisePlanTool.run({ plan: "step 1 then step 2" }, { apiFn: fake, env: process.env });
+    assert.equal(typeof out, "string");
+    assert.equal(out, "no blockers");
+    assert.ok(captured, "api was called");
+    assert.ok(captured.messages.some((m) => m.content.includes("step 1 then step 2")), "plan reached the prompt");
+    assert.ok(captured.messages.some((m) => m.role === "system"), "system prompt present");
+
+    const diffOut = await adviseDiffTool.run({ diff: "+ fix bug" }, { apiFn: fake, env: process.env });
+    assert.equal(diffOut, "no blockers");
+  } finally {
+    if (prev === undefined) delete process.env.LUMO_HARNESS_ADVISE_ON;
+    else process.env.LUMO_HARNESS_ADVISE_ON = prev;
+  }
+});
+
+test("advisor disabled state ignores apiFn (no call attempted)", async () => {
+  const prev = process.env.LUMO_HARNESS_ADVISE_ON;
+  delete process.env.LUMO_HARNESS_ADVISE_ON;
+  let called = false;
+  const fake = async () => { called = true; return { content: "x" }; };
+  try {
+    const out = await advisePlanTool.run({ plan: "p" }, { apiFn: fake, env: process.env });
+    assert.equal(out.isError, true);
+    assert.equal(called, false);
+  } finally {
+    if (prev === undefined) delete process.env.LUMO_HARNESS_ADVISE_ON;
+    else process.env.LUMO_HARNESS_ADVISE_ON = prev;
+  }
 });
 
 test("metrics logs name/ms/bytes/ok to harness-metrics.jsonl", async () => {

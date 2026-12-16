@@ -40,7 +40,7 @@ function toolResult(result) {
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }
 
-export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap } = {}) {
+export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap, apiFn, env = process.env } = {}) {
   // wrap(registry) -> registry (gate/metrics decorators).
   const effective = wrap ? wrap(toolsRegistry) : toolsRegistry;
   const byName = new Map(effective.map((t) => [t.name, t]));
@@ -81,7 +81,7 @@ export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap } = {}) 
       if (!tool) return rpcError(id, -32602, `unknown tool: ${name}`);
       let out;
       try {
-        out = toolResult(tool.run(msg.params?.arguments ?? {}));
+        out = toolResult(tool.run(msg.params?.arguments ?? {}, { apiFn, env }));
       } catch (err) {
         return toolError(id, err);
       }

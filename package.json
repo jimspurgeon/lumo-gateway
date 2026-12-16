@@ -1,5 +1,8 @@
 {
   "engines": {
     "node": ">=22.13 <25"
+  },
+  "scripts": {
+    "test": "node --test mcp/registry.test.mjs mcp/lib/protocol.test.mjs mcp/tools/advisor.test.mjs mcp/tools/exec.test.mjs mcp/tools/fs.test.mjs mcp/tools/gate.test.mjs mcp/tools/gateway.test.mjs mcp/tools/write.test.mjs"
   }
 }
