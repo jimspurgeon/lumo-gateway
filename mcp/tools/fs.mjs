@@ -97,10 +97,13 @@ export const listTreeTool = {
     }
     const total = entries.length;
     const shown = entries.slice(0, maxE);
-    if (baseRel) shown.unshift({ rel: baseRel, dir: true, depth: 0 });
-    const lines = shown.map((n) => "  ".repeat(n.depth) + (n.dir ? n.rel.split("/").pop() + "/" : n.rel.split("/").pop()));
-    lines.push(`[${Math.min(shown.length - (baseRel ? 1 : 0), maxE)} entries shown of ${total} total]`);
-    return compress(lines.join("\n"));
+    if (baseRel) shown.unshift({ rel: baseRel + "/", dir: true, depth: 0 });
+    const rendered = shown.map((n) => "  ".repeat(n.depth) + n.rel + (n.dir ? "/" : "")).join("\n");
+    return compress(
+      `[harness root: ${root} - all paths relative to this; confined to it]\n` +
+      rendered +
+      `\n[${shown.length} entries shown of ${total} total]`
+    );
   },
 };
 
