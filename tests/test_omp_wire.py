@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import pathlib
+import unittest
 
 import yaml
 
@@ -16,14 +17,42 @@ WIRE = REPO / "gateway" / "omp-wire.sh"
 BASE_URL = "http://127.0.0.1:4000"
 
 
+def _find_bash():
+    """Find a POSIX bash. On Windows the WSL stub (C:\\Windows\\System32\\bash.exe)
+    sits earlier on PATH than Git Bash and exits 1 with 'wsl --install'."""
+    candidates = []
+    if os.environ.get("OMP_WIRE_BASH"):
+        candidates.append(os.environ["OMP_WIRE_BASH"])
+    found = shutil.which("bash")
+    if found:
+        candidates.append(found)
+    for p in (
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ):
+        candidates.append(p)
+    for cand in candidates:
+        if cand and "system32" not in cand.lower():
+            try:
+                subprocess.run([cand, "-c", "true"], capture_output=True, check=True)
+                return cand
+            except (OSError, subprocess.CalledProcessError):
+                continue
+    return None
+
+BASH = _find_bash()
+
+
 def run(args, agent_dir, env_extra=None, check=True):
+    if BASH is None:
+        raise unittest.SkipTest("no POSIX bash available (only the WSL stub)")
     env = dict(os.environ)
     env["OMP_AGENT_DIR"] = str(agent_dir)
     env["CLAUDE_LUMO_STATE_DIR"] = str(agent_dir / "_state")
     env["LUMO_GATEWAY_BASE_URL"] = BASE_URL
     if env_extra:
         env.update(env_extra)
-    r = subprocess.run(["bash", str(WIRE), *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([BASH, str(WIRE), *args], env=env, capture_output=True, text=True)
     if check:
         assert r.returncode == 0, f"omp-wire {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}"
     return r

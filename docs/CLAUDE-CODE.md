@@ -559,11 +559,11 @@ Both capture variables are opt-in and off by default: the reasoning dumps can be
 large and contain the model's own thinking, so they are only written when you ask
 for them.
 
-**Migration.** Earlier releases wrote `proxy/proxy.log` and `proxy/debug/` inside
-the repo checkout. Those paths are no longer used; the running proxy keeps writing
-to whichever path it started with until you restart it. After restarting, the old
-repo-relative `proxy/debug/` dumps are picked up by `claude-lumo wipe` like the
-new `<state>/debug/` ones, but the old `proxy/proxy.log` and `proxy.log.1` are not
+**Migration.** Earlier releases wrote `proxy.log` and a `debug/` dump directory
+inside the repo checkout. Those paths are no longer used; the running gateway keeps
+writing to whichever path it started with until you restart it. After restarting,
+the old repo-relative `debug/` dumps are picked up by `claude-lumo wipe` like the
+new `<state>/debug/` ones, but the old `proxy.log` and `proxy.log.1` are not
 collected — delete them by hand if you want them gone.
 
 ### Plain Claude Code opt-in
