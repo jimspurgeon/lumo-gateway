@@ -29,6 +29,7 @@ Or run `powershell -File mcp\install-desktop.ps1` (backs up settings first).
 | `run_cmd` | `cmd, cwd?, timeout_ms?, task_intent?` | `cmd /c` on Windows; kill on timeout; network-tainting commands set the sticky quarantine |
 | `build_and_tail` | `cmd, tail_lines?, cwd?` | Exit code + last N lines |
 | `test_summary` | `cwd?` | `node --test` TAP → compact summary (counts + failing names) |
+| (quoting note) | | `run_cmd` uses `cmd /c` on Windows: nested quotes get mangled. Use single-token commit messages, avoid multiline `node -e`, and prefer `write_file` a scratch script + run it over inline code. |
 | `save_state` / `load_state` | `name, note?, data` | Conversation-survivable JSON in `<stateDir>/harness-state/` |
 | `snapshot` / `restore` | `label[, force?]` | `git stash create` (tree untouched) or zip fallback; restore applies, never pops |
 | *(gate — internal)* | — | `approve_action` runs inside the dispatcher on every guarded call; it is NOT a callable registry tool |

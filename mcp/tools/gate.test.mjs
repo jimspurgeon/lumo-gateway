@@ -67,6 +67,7 @@ test("force override executes and is logged", async () => {
   assert.equal(res.forced, true);
   const store = readStoreJSON(env.CLAUDE_LUMO_STATE_DIR, "harness-gate.json");
   assert.equal(store.overrides.length, 1);
+  assert.ok(store.overrides[0].reason, "override records a reason");
 });
 
 import { readFileSync } from "node:fs";

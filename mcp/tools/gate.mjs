@@ -141,23 +141,25 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   env = env ?? call.env ?? process.env;
   if (!GUARDED_TOOLS.has(tool)) return { allowed: true }; // not our jurisdiction
 
-  // Force override: execute, but log.
+  // Force override: execute, but log. A gate-blocked tool call is supposed to be
+  // confirmed by the human in chat before forcing; the override log records the
+  // confirmation claim so audit trails show what the model asserted.
   if (call.force) {
     const log = readStore(stateDir(env), GATE_STORE, { overrides: [] });
-    log.overrides.push({ tool, at: Date.now(), summary: call.action_summary });
+    log.overrides.push({ tool, at: Date.now(), summary: call.action_summary, reason: call.reason ?? "(none given)" });
     writeStore(stateDir(env), GATE_STORE, log);
     return { allowed: true, forced: true };
   }
 
   // Sticky quarantine: network-tainting session -> always ask_user.
   if (isNetworkQuarantined()) {
-    return { allowed: false, reason: "network quarantine active this session (a previous command touched the network); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true" };
+    return { allowed: false, reason: "network quarantine active this session (a previous command touched the network); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said" };
   }
 
   // Fuse.
   if (gateFuseCount(env) >= GATE_FUSE_PER_DAY) {
     // Fail-closed to ask_user (execute-with-confirmation), NOT deny.
-    return { allowed: false, reason: "gate fuse exhausted for today; escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true" };
+    return { allowed: false, reason: "gate fuse exhausted for today; escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said" };
   }
   bumpFuse(env);
 
@@ -181,10 +183,10 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
     reason = parsed.reason ?? "(no reason given)";
   } catch (err) {
     // API failure fails CLOSED to escalation, never to approve.
-    return { allowed: false, reason: `gate unavailable (${err.message}); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true` };
+    return { allowed: false, reason: `gate unavailable (${err.message}); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said` };
   }
 
-  const escalate = `escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true`;
+  const escalate = `escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said`;
   // OMP-native verdict mapping (~/.omp/agent/agents/approver.md):
   //   approved && confidence >= 0.7  -> auto-approve
   //   otherwise (incl. 0.5-0.69 band and ETHICS: reasons) -> human decides

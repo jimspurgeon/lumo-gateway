@@ -15,6 +15,7 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
           task_intent: args.task_intent ?? "(not stated)",
           evidence_paths: args.evidence_paths ?? [],
           force: args.force === true,
+          reason: args.force_reason,
           env,
         }, { apiFn, env });
         if (verdict.allowed) return tool.run(args);

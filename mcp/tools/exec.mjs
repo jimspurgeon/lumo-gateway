@@ -37,6 +37,8 @@ export const runCmdTool = {
       cwd: { type: "string", description: "Subdirectory of the harness root" },
       timeout_ms: { type: "number", description: "Kill after N ms (default 120000, max 600000)" },
       task_intent: { type: "string", description: "Why this command serves the task (gate input)" },
+      force: { type: "boolean", description: "Override a gate block after explicit human confirmation in chat" },
+      force_reason: { type: "string", description: "Quote of the user's chat confirmation backing a force override" },
     },
     required: ["cmd"],
   },
@@ -61,6 +63,8 @@ export const buildAndTailTool = {
       cmd: { type: "string" },
       tail_lines: { type: "number", description: "Last N lines (default 60)" },
       task_intent: { type: "string", description: "Why this command serves the task (gate input)" },
+      force: { type: "boolean", description: "Override a gate block after explicit human confirmation in chat" },
+      force_reason: { type: "string", description: "Quote of the user's chat confirmation backing a force override" },
     },
     required: ["cmd"],
   },
@@ -93,15 +97,15 @@ export const testSummaryTool = {
     const skip = out.match(/ℹ (?:skipped|skip) (\d+)/)?.[1] ?? "0";
     const failing = [...out.matchAll(/^✖ (.+?)(?: \([\d.]+ms\))?$/gm)]
       .map((m) => m[1].trim())
-      .filter((n) => n !== "failing tests:")
-      .slice(0, 20);
+      .filter((n) => n !== "failing tests:");
+    const failingNames = [...new Set(failing)].slice(0, 20);
     let stack = "";
     const stackIdx = out.indexOf("error:");
     if (fail !== "0" && stackIdx >= 0) {
       stack = "\n" + out.slice(stackIdx).split("\n").slice(0, 40).join("\n");
     }
     return compress(`pass ${pass}, fail ${fail}, skipped ${skip} (node --test, exit ${code ?? "killed"})` +
-      (failing.length ? `\nfailing:\n${failing.map((f) => `- ${f}`).join("\n")}` : "") + stack);
+      (failingNames.length ? `\nfailing:\n${failingNames.map((f) => `- ${f}`).join("\n")}` : "") + stack);
   },
 };
 
