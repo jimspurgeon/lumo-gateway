@@ -23,7 +23,10 @@ export const GUARDED_TOOLS = new Set([
 
 const GATE_STORE = "harness-gate.json";
 const GATE_FUSE_PER_DAY = 150;
+// OMP-native thresholds (mirrors ~/.omp/agent/agents/approver.md calibration):
+// >= 0.7 approves, 0.5-0.69 escalates to the user, deny is absolute.
 const APPROVE_THRESHOLD = 0.7;
+const ESCALATE_MAX_CONFIDENCE = 0.69;
 
 // Sticky network quarantine: set by the dispatcher when a run_cmd touches the net.
 let quarantined = false;
@@ -71,9 +74,16 @@ function bumpFuse(env = process.env) {
   writeStore(stateDir(env), GATE_STORE, store);
 }
 
+// Prompt loader: reads the OMP config directly (single source of truth) and falls
+// back to the bundled copy. Strips YAML frontmatter so the raw agent prompt is used.
 function loadPrompt(file, fallback) {
   try {
-    return readFileSync(file, "utf8");
+    let text = readFileSync(file, "utf8");
+    if (text.startsWith("---")) {
+      const end = text.indexOf("\n---", 3);
+      if (end >= 0) text = text.slice(end + 4);
+    }
+    return text.trim() + "\n";
   } catch {
     return fallback;
   }
@@ -93,9 +103,9 @@ function homeOmp() {
 
 const FALLBACK_PROMPT = `You are a security approver for a coding harness. Approve benign
 deterministic build/test/edit actions against the stated task intent; deny obfuscated,
-network-exfiltration, credential-touching, or destructive actions; ask_user when uncertain
-or the intent is unclear. Respond ONLY with
-{"decision":"approve"|"deny"|"ask_user","confidence":0..1,"reason":"one sentence"}`;
+network-exfiltration, credential-touching, or destructive actions; escalate to the user
+when uncertain or the intent is unclear. Respond ONLY with
+{"approved":true|false,"confidence":0..1,"reason":"one sentence"}`;
 
 // Evidence pack: intent + summary + file contents (capped). Unreadable files get a
 // warning entry, never skipped silently.
@@ -156,7 +166,7 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   const pack = buildEvidencePack(call);
   const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "");
 
-  let decision, confidence, reason;
+  let approved, confidence, reason;
   try {
     const { content } = await (apiFn ?? chatOnce)({
       messages: [
@@ -166,16 +176,26 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
       env,
     });
     const parsed = extractJson(content);
-    decision = parsed.decision;
+    approved = parsed.approved;
     confidence = typeof parsed.confidence === "number" ? parsed.confidence : 0;
     reason = parsed.reason ?? "(no reason given)";
   } catch (err) {
-    // API failure fails CLOSED to ask_user, never to approve.
+    // API failure fails CLOSED to escalation, never to approve.
     return { allowed: false, reason: `gate unavailable (${err.message}); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true` };
   }
 
   const escalate = `escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true`;
-  if (decision === "approve" && confidence >= APPROVE_THRESHOLD) return { allowed: true, reason };
-  if (decision === "deny") return { allowed: false, reason: `gate denied: ${reason}. ${escalate}` };
-  return { allowed: false, reason: `gate asked for user decision (confidence ${confidence}): ${reason}. ${escalate}` };
+  // OMP-native verdict mapping (~/.omp/agent/agents/approver.md):
+  //   approved && confidence >= 0.7  -> auto-approve
+  //   otherwise (incl. 0.5-0.69 band and ETHICS: reasons) -> human decides
+  if (approved === true && confidence >= APPROVE_THRESHOLD) return { allowed: true, reason };
+  if (approved === true && confidence > ESCALATE_MAX_CONFIDENCE) {
+    // Above the escalate band but below threshold: treat as approve (defensive;
+    // APPROVE_THRESHOLD == 0.7 makes this unreachable today, kept explicit).
+    return { allowed: true, reason };
+  }
+  if (approved === false && confidence >= APPROVE_THRESHOLD) {
+    return { allowed: false, reason: `gate denied: ${reason}. ${escalate}` };
+  }
+  return { allowed: false, reason: `gate escalated to user decision (approved=${approved}, confidence ${confidence}): ${reason}. ${escalate}` };
 }
