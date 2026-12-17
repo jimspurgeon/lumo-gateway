@@ -24,7 +24,7 @@ if ($BodyFile -and (Test-Path -LiteralPath $BodyFile)) { $body = Get-Content -Ra
       <ScrollViewer MaxHeight='340' VerticalScrollBarVisibility='Auto' Margin='0,10,0,12'>
         <TextBlock x:Name='Body' Foreground='#E8E8F0' FontSize='12' TextWrapping='Wrap'/>
       </ScrollViewer>
-      <TextBlock Text='Optional standing order (recorded verbatim with your Allow, consulted on future decisions):'
+      <TextBlock Text='Optional standing order (kept verbatim for THIS session, consulted on this session decisions):'
                  Foreground='#77778F' FontSize='10' TextWrapping='Wrap' Margin='0,0,0,4'/>
       <TextBox x:Name='OrderBox' Background='#232338' Foreground='#E8E8F0' BorderBrush='#44446A'
                BorderThickness='1' Padding='6,4' FontSize='12' Margin='0,0,0,10'/>

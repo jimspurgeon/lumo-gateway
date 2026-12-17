@@ -30,7 +30,7 @@ function cardBody(tool, verdict, args, env) {
     'STANDING ORDERS (yours, verbatim):',
     ordersDigest(env),
     '',
-    'Allow = this action runs. Deny = it does not. Type a rule with Allow + remember to record it verbatim for future decisions.',
+    'Allow = this action runs. Deny = it does not. Type a rule with Allow + remember to record it verbatim for the rest of this session.',
   ].filter(Boolean);
   return lines.join('\n');
 }
@@ -51,7 +51,7 @@ export async function approveGuardedWithCard(call, opts = {}) {
   if (typeof answer === 'string' && answer.startsWith('ALLOW_ORDER::')) {
     const rule = answer.slice('ALLOW_ORDER::'.length).trim();
     if (rule) {
-      recordStandingOrder(rule, 'via corner card', call.env);
+      recordStandingOrder(rule, 'corner card, during: ' + call.tool + ' - ' + call.action_summary, call.env);
       return { allowed: true, forced: true, reason: 'human allowed via corner card; standing order recorded: ' + rule };
     }
   }

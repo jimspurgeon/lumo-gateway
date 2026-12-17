@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { readStore, writeStore, stateDir, } from "../../gateway/usage.mjs";
 import { chatOnce, extractJson } from "../lib/api.mjs";
 import { isDestructiveCommand, destructiveMatch } from "./destructive.mjs";
-import { ordersDigest, ordersPath } from "./standing-orders.mjs";
+import { ordersDigest } from "./standing-orders.mjs";
 
 // Single source of truth: every mutating tool name. A registry lint test asserts
 // registry.filter(t => t.mutating) ⊆ GUARDED_TOOLS.
@@ -159,7 +159,7 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   // Orders-path tampering screen: any shell command naming the standing-orders
   // file routes to the human channel (layer 2 protection).
   if (call.tool === "run_cmd" && typeof call.args?.cmd === "string" && call.args.cmd.toLowerCase().includes("harness-standing-orders")) {
-    return { allowed: false, reason: "refused: this command touches the standing-orders file, which only the human writes (via the card popup or CLI). ask the user to record it through their channel if a change is needed." };
+    return { allowed: false, reason: "refused: this command touches the standing-orders memory (the session-scoped record of the user's verbatim statements), which only the human adds to via the card popup. ask the user to record it through their channel if a change is needed." };
   }
 
   // Obfuscation screening recorded in the pack.

@@ -1,51 +1,45 @@
-// Standing orders: the human's recorded intentions for the gate. Stored in the
-// STATE DIR (outside the harness root): every path-jail tool is confined to the
-// harness root, so the model's write tools cannot reach this file at all.
-// Protection layers: (1) location - state dir is outside the jail by construction;
-// (2) any shell command naming it routes to the human channel as destructive-class
-// (see gate wiring: the gate screen for orders-path strings); (3) the approver
-// prompt lists it as forbidden (backstop). The gate READS it on every destructive
-// or unclear decision. The human WRITES it via the card popup or CLI only.
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import path from "node:path";
-import { stateDir } from "../../gateway/usage.mjs";
+// Session-scoped standing orders: the human's recorded intentions for the gate.
+// SESSION MEMORY ONLY: orders live in this server process's memory and vanish
+// on disconnect/reconnect (the session boundary). Entries carry the timestamp
+// and the context of the decision that prompted them. The store is keyed by
+// state dir so tests stay isolated. NOTHING is ever written to disk: there is
+// no file for the model to tamper with. Additions happen only through the
+// human channel (corner card), never through model tool calls - the shared
+// approver config auto-denies modification attempts.
+const STORES = new Map();
 
-export const ORDERS_FILE = "harness-standing-orders.json";
-
-export function ordersPath(env = process.env) {
-  return path.join(stateDir(env), ORDERS_FILE);
+function store(env = process.env) {
+  const key = (env && env.CLAUDE_LUMO_STATE_DIR) || 'default';
+  if (!STORES.has(key)) STORES.set(key, []);
+  return STORES.get(key);
 }
 
-// Newest first. Absent file -> empty list.
+// Newest first. A monotonic seq breaks timestamp ties (orders recorded in the
+// same millisecond would otherwise sort in insertion order - oldest first).
 export function readStandingOrders(env = process.env) {
-  try {
-    const raw = JSON.parse(readFileSync(ordersPath(env), "utf8"));
-    if (!Array.isArray(raw.orders)) return [];
-    return raw.orders.slice().sort((a, b) => b.ts - a.ts);
-  } catch {
-    return [];
-  }
+  return store(env).slice().sort((a, b) => b.seq - a.seq);
 }
 
-// Human-only write path (card / CLI). Immutable append, newest last on disk.
+// Human-only write path (corner card / in-process CLI). Immutable append;
+// each entry records WHEN it was recorded and WHAT decision prompted it.
 export function recordStandingOrder(text, note, env = process.env) {
-  const p = ordersPath(env);
-  mkdirSync(path.dirname(p), { recursive: true });
-  let raw = { orders: [] };
-  try {
-    raw = JSON.parse(readFileSync(p, "utf8"));
-    if (!Array.isArray(raw.orders)) raw = { orders: [] };
-  } catch {}
-  raw.orders.push({ ts: Date.now(), text: String(text).slice(0, 2000), note: note ?? null });
-  writeFileSync(p, JSON.stringify(raw, null, 2) + "\n");
+  const arr = store(env);
+  arr.push({
+    seq: arr.length,
+    ts: Date.now(),
+    iso: new Date().toISOString(),
+    text: String(text).slice(0, 2000),
+    note: note ?? null,
+  });
   return true;
 }
 
-// Compact digest for the gate's evidence pack: last N orders, newest first.
+// Compact digest for the gate's evidence pack and the card body: newest first,
+// each line stamped with the recording time and context.
 export function ordersDigest(env = process.env, n = 5) {
   const orders = readStandingOrders(env).slice(0, n);
-  if (!orders.length) return "(no standing orders recorded)";
+  if (!orders.length) return '(no standing orders recorded this session)';
   return orders
-    .map((o, i) => `${i + 1}. [${o.ts}] ${o.text}`)
-    .join("\n");
+    .map((o, i) => i + 1 + '. [' + o.iso + ']' + (o.note ? ' (' + o.note + ')' : '') + ' ' + o.text)
+    .join('\n');
 }

@@ -1,6 +1,7 @@
 // Standing orders + destructive tier tests.
-// Regression locks: git add must never trip the destructive tier (bare 'dd '
-// substring once matched 'git add'); dd with if=/of= anchors must trip it.
+// Orders are SESSION-SCOPED (in-process, keyed by state dir; nothing on disk).
+// Regression locks: git add never trips the destructive tier; card body carries
+// full context; orders carry timestamp and decision context.
 import { test } from "node:test";
 import assert from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -33,19 +34,30 @@ test("REGRESSION: version-control adds and commits never trip the destructive ti
   assert.equal(isDestructiveCommand("git add ."), false);
   assert.equal(isDestructiveCommand("git add mcp/dispatch.mjs"), false);
   assert.equal(isDestructiveCommand("git commit -m dd-fix"), false);
-  // The real thing still trips it:
   assert.equal(isDestructiveCommand("dd if=/dev/zero of=/dev/sda"), true);
   assert.equal(destructiveMatch("dd if=/dev/zero of=/dev/sda"), "raw device overwrite");
 });
 
-test("standing orders: record and read back", () => {
+test("standing orders: session-scoped, timestamped, contextual", () => {
   const env = tmpEnv();
   recordStandingOrder("test repos under orca/ may be deleted freely", null, env);
-  recordStandingOrder("never touch the .ssh folder", null, env);
+  recordStandingOrder("never touch the .ssh folder", "corner card, during: run_cmd - delete", env);
   const orders = readStandingOrders(env);
   assert.equal(orders.length, 2);
   assert.equal(orders[0].text, "never touch the .ssh folder"); // newest first
-  assert.ok(ordersDigest(env).includes("test repos"));
+  assert.ok(orders[0].iso, "timestamp present");
+  assert.ok(orders[0].note.includes("corner card"), "decision context present");
+  const digest = ordersDigest(env);
+  assert.ok(digest.includes("test repos"));
+  assert.ok(digest.includes("["), "digest lines are time-stamped");
+});
+
+test("standing orders: NOTHING is written to disk (no orders file exists)", async () => {
+  const env = tmpEnv();
+  recordStandingOrder("ephemeral order", null, env);
+  const { readdirSync } = await import("node:fs");
+  const files = readdirSync(env.CLAUDE_LUMO_STATE_DIR);
+  assert.equal(files.length, 0, "session store writes no files: " + files.join(", "));
 });
 
 test("gate: destructive command blocked regardless of intent claims", async () => {
@@ -76,7 +88,7 @@ test("gate: destructive command force path requires and logs the override", asyn
   assert.equal(res.forced, true);
 });
 
-test("gate: orders-file tampering command refused before approver runs", async () => {
+test("gate: session-orders tampering command refused before approver runs", async () => {
   const env = tmpEnv();
   const res = await approveGuarded({
     tool: "run_cmd",
@@ -108,14 +120,11 @@ test("gate: orders digest reaches the evidence pack", async () => {
   assert.ok(captured.includes("STANDING ORDERS"), "pack header present");
 });
 
-// CARD BODY RENDERING REGRESSION: the dispatcher's cardBody must include
-// action, gate reason, claims, and standing orders. (The nativeAsk race that
-// blanked the card is enforced by construction in native-ask.mjs: cleanup
-// only fires in close/error handlers.)
+// CARD BODY RENDERING REGRESSION: full context must reach the card.
 test("card body composition carries full context", async () => {
   const { approveGuardedWithCard } = await import("../dispatch.mjs");
   const env = tmpEnv();
-  recordStandingOrder("reads of any file are fine", null, env);
+  recordStandingOrder("reads of any file are fine", "corner card, during: run_cmd - cat", env);
   let capturedBody;
   const res = await approveGuardedWithCard({
     tool: "run_cmd",
@@ -133,6 +142,31 @@ test("card body composition carries full context", async () => {
   assert.ok(capturedBody.includes("rd /s /q orca/flappy"), "action in body");
   assert.ok(capturedBody.includes("GATE'S REASON"), "gate reason section");
   assert.ok(capturedBody.includes("THE MODEL CLAIMS"), "claims section");
-  assert.ok(capturedBody.includes("reads of any file are fine"), "standing orders in body");
+  assert.ok(capturedBody.includes("reads of any file are fine"), "session orders in body");
   assert.ok(capturedBody.includes("Allow + remember"), "capture hint present");
+});
+
+// ORDER CAPTURE: ALLOW_ORDER records the rule with context and executes.
+test("ALLOW_ORDER verdict records the rule and executes the action", async () => {
+  const { approveGuardedWithCard } = await import("../dispatch.mjs");
+  const env = tmpEnv();
+  const res = await approveGuardedWithCard({
+    tool: "write_file",
+    args: { path: "a.txt", content: "x", task_intent: "fixture" },
+    action_summary: "write a.txt",
+    task_intent: "fixture",
+    evidence_paths: [],
+    env,
+  }, {
+    apiFn: async () => ({ content: JSON.stringify({ approved: false, confidence: 0.95, reason: "looks risky" }) }),
+    askFn: async () => "ALLOW_ORDER::scratch files anywhere may be deleted freely",
+    env,
+  });
+  assert.equal(res.allowed, true);
+  assert.equal(res.forced, true);
+  const orders = readStandingOrders(env);
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0].text, "scratch files anywhere may be deleted freely");
+  assert.ok(orders[0].note.includes("corner card"), "context stamped");
+  assert.ok(orders[0].iso, "timestamp stamped");
 });
