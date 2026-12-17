@@ -52,9 +52,16 @@ def test_requirements_litellm_pinned():
 
 
 def test_package_json_engines_parses():
-    """package.json is minimal and engines.node covers the tested majors (22 and 24)."""
+    """package.json is minimal (engines + npm test script only) and engines.node covers the tested majors (22 and 24)."""
     pkg = json.loads(PKG.read_text(encoding="utf-8"))
-    assert set(pkg.keys()) == {"engines"}, f"unexpected keys: {sorted(pkg.keys())}"
+    # package.json stays minimal: engines pin plus ONLY the npm test script
+    # (the harness test file list - cmd.exe cannot glob, so npm test needs the
+    # explicit list; #95db912). Dependencies are still forbidden here:
+    # requirements.in is the single dependency declaration point.
+    assert set(pkg.keys()) == {"engines", "scripts"}, f"unexpected keys: {sorted(pkg.keys())}"
+    assert set(pkg.get("scripts", {}).keys()) == {"test"}, (
+        f"scripts must hold only the test runner: {sorted(pkg.get('scripts', {}).keys())}"
+    )
     node = pkg["engines"].get("node")
     m = re.fullmatch(r">=(\d+)\.(\d+)\s*<(\d+)", node or "")
     assert m, f"engines.node missing or not in '>=X.Y <Z' form: {node!r}"
