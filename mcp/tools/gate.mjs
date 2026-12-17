@@ -37,8 +37,18 @@ const APPROVE_THRESHOLD = 0.7;
 
 // Sticky network quarantine: set by the dispatcher when a run_cmd touches the net.
 let quarantined = false;
-export function setNetworkQuarantine() {
+let quarantineCause = null;
+export function setNetworkQuarantine(cause = null) {
   quarantined = true;
+  if (!quarantineCause && cause) quarantineCause = { cmd: String(cause).slice(0, 500), at: new Date().toISOString() };
+}
+export function getQuarantineCause() {
+  return quarantineCause;
+}
+// Test/restart hook: clears the sticky quarantine and its cause.
+export function resetNetworkQuarantine() {
+  quarantined = false;
+  quarantineCause = null;
 }
 export function isNetworkQuarantined() {
   return quarantined;
@@ -135,7 +145,9 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
 
   // Sticky quarantine: network-tainting session -> always the user's call.
   if (isNetworkQuarantined()) {
-    return { allowed: false, reason: `network quarantine active this session (a previous command touched the network); ${DEFER}` };
+    const qc = getQuarantineCause();
+    const qwhy = qc ? 'triggered by: ' + qc.cmd + ' at ' + qc.at : 'a previous command touched the network';
+    return { allowed: false, reason: `network quarantine active this session (${qwhy}); the session stays quarantined until server restart; ${DEFER}` };
   }
 
   // DESTRUCTIVE TIER (prime directive): irreversible/lossy actions have NO

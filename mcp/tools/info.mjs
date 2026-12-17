@@ -4,7 +4,7 @@
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { getRoot } from "../lib/root.mjs";
-import { isNetworkQuarantined } from "./gate.mjs";
+import { isNetworkQuarantined, getQuarantineCause } from "./gate.mjs";
 import { VERSION } from "../lib/version.mjs";
 import { stateDir } from "../../gateway/usage.mjs";
 import { execSync } from 'node:child_process';
@@ -48,7 +48,10 @@ export const harnessInfoTool = {
     features.push("no force override: there is no model-side bypass of the gate; a blocked action runs only on the user's explicit say-so");
     features.push("advisor: " + (env.LUMO_HARNESS_ADVISE_ON === "1" ? "enabled (advise_plan/advise_diff live)" : "disabled (set LUMO_HARNESS_ADVISE_ON=1 in connector env to enable)"));
     features.push("intel: " + (env.LUMO_HARNESS_INTEL_ON === "1" ? "enabled" : "disabled (stub)"));
-    if (isNetworkQuarantined()) features.push("QUARANTINE ACTIVE: a prior command touched the network; all guarded actions will escalate until server restart");
+    if (isNetworkQuarantined()) {
+      const qc = getQuarantineCause();
+      features.push("QUARANTINE ACTIVE: a prior command touched the network" + (qc ? " (triggered by: " + qc.cmd + " at " + qc.at + ")" : "") + "; all guarded actions will escalate until server restart");
+    }
     return [
       'BUILD: ' + gitHead(),
       "lumo-harness " + VERSION,

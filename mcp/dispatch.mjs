@@ -42,9 +42,14 @@ function cardBody(tool, verdict, args, env) {
 export async function approveGuardedWithCard(call, opts = {}) {
   const verdict = await approveGuarded(call, opts);
   if (verdict.allowed) return verdict;
-  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK === '0') return verdict;
+  // Card kill switch: per-call opt-out always; process-wide opt-out only
+  // for the REAL native ask - injected test fakes are safe by construction and must run.
+  const ask = opts.askFn || nativeAsk;
+  const processOptOut = !opts.askFn && process.env.LUMO_GATE_NATIVE_ASK === '0';
+  const cardOptOut = (call.env && call.env.LUMO_GATE_NATIVE_ASK === '0') || processOptOut;
+  if (cardOptOut) return verdict;
   const withSummary = Object.assign({}, verdict, { summary: call.action_summary });
-  const answer = await (opts.askFn || nativeAsk)(cardBody(call.tool, withSummary, call.args, call.env), { env: call.env });
+  const answer = await ask(cardBody(call.tool, withSummary, call.args, call.env), { env: call.env });
   if (answer === 'ALLOW') {
     return { allowed: true, forced: true, reason: 'human allowed via corner card: ' + (verdict.reason || '') };
   }
@@ -65,7 +70,9 @@ export async function approveGuardedWithCard(call, opts = {}) {
   };
 }
 
-export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
+export function wrapGate(toolsRegistry, opts = {}) {
+  const { apiFn } = opts;
+  const env = opts.env ?? process.env;
   return toolsRegistry.map((tool) => {
     if (!GUARDED_TOOLS.has(tool.name)) return tool;
     return {
@@ -80,7 +87,7 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
           force: args.force === true,
           reason: args.force_reason,
           env,
-        }, { apiFn, env });
+        }, { ...opts, env });
         if (verdict.allowed) return tool.run(args);
         const err = new Error(verdict.reason);
         err.gateBlocked = true;
@@ -95,7 +102,7 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
 // guarded call.
 export function noteCommandForQuarantine(tool, args) {
   if (tool === 'run_cmd' && typeof args?.cmd === 'string' && commandTouchesNetwork(args.cmd)) {
-    setNetworkQuarantine();
+    setNetworkQuarantine(args.cmd);
   }
 }
 

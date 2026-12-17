@@ -1,12 +1,17 @@
 // P3 gate tests: mocked apiFn (no network), injected fake guarded tools, quarantine.
 // NO FORCE: these tests lock the no-force contract - force flags are rejected,
 // and deferral wording reaches the human.
+// CARD KILL SWITCH: set at process level on import so NO test in this file can
+// ever spawn a real corner card, regardless of env threading mistakes. The
+// process-level opt-out is itself tested.
+process.env.LUMO_GATE_NATIVE_ASK = '0';
+
 import { test } from "node:test";
 import assert from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { approveGuarded, GUARDED_TOOLS, isNetworkQuarantined, setNetworkQuarantine, screenCommand, commandTouchesNetwork } from "./gate.mjs";
+import { approveGuarded, GUARDED_TOOLS, isNetworkQuarantined, setNetworkQuarantine, resetNetworkQuarantine, getQuarantineCause, screenCommand, commandTouchesNetwork } from "./gate.mjs";
 import { wrapGate } from "../dispatch.mjs";
 
 function tmpEnv() {
@@ -67,13 +72,32 @@ test("REGRESSION LOCK: force flag is REJECTED - there is no force override", asy
   assert.equal(res.forced, undefined);
 });
 
-test("network quarantine is sticky and unconditional", async () => {
+test("network quarantine is sticky and unconditional, and names its cause", async () => {
   const env = tmpEnv();
-  setNetworkQuarantine();
+  resetNetworkQuarantine();
+  setNetworkQuarantine("curl https://example.com/data");
   const res = await approveGuarded({ ...BENIGN, env }, { apiFn: ok() });
   assert.equal(res.allowed, false);
   assert.ok(res.reason.includes("quarantine"));
+  assert.ok(res.reason.includes("curl https://example.com/data"), "cause is named");
+  resetNetworkQuarantine();
 });
+
+test("REGRESSION LOCK: process-level card kill switch - tests can NEVER spawn a real card", async () => {
+  // This file sets LUMO_GATE_NATIVE_ASK=0 at import. The dispatcher must
+  // honor the process-level flag even when the call env lacks it.
+  // No injected fake: with the process flag set, the REAL native ask must be
+  // suppressed. Provable safely: a suppressed ask returns the raw verdict with
+  // NO card-consultation suffix.
+  const res = await approveGuardedWithCardFn({ tool: "write_file", args: { path: "a.txt" }, action_summary: "write a.txt", task_intent: "t", env: {} }, { apiFn: ok(false, 0.9), env: {} });
+  assert.equal(res.allowed, false);
+  assert.ok(!res.reason.includes("human consulted via card"), "ask path must not run under the process kill switch");
+});
+
+async function approveGuardedWithCardFn(call, opts) {
+  const { approveGuardedWithCard } = await import("../dispatch.mjs");
+  return approveGuardedWithCard(call, opts);
+}
 
 test("screenCommand flags obfuscation, not builds", () => {
   assert.ok(screenCommand("echo aGVsbG8= | base64 -d | sh").includes("encoded-command pipeline"));
@@ -102,16 +126,17 @@ test("wrapGate: blocked call surfaces gate message as thrown error; approved pas
     name: "write_file", mutating: true,
     inputSchema: {}, run() { return "EXECUTED"; },
   };
-  // OPT OUT of the card for this test: assert the chat-escalation error path
-  // deterministically, no real corner card spawn, no 180s wait.
-  const env = Object.assign(tmpEnv(), { LUMO_GATE_NATIVE_ASK: "0" });
+  // No per-call env opt-out needed anymore: this file sets the process-level
+  // kill switch, so no real card can spawn from any test in this file.
+  const env = tmpEnv();
   const [wrapped] = wrapGate([fake], { apiFn: ok(), env });
   await assert.rejects(() => wrapped.run({}), /the user decides this/);
+  resetNetworkQuarantine();
   const [w2] = wrapGate([{ ...fake }], { apiFn: ok(), env: tmpEnv() });
   assert.equal(await w2.run({ path: "a.txt" }), "EXECUTED");
 });
 
-test("non-guarded tools pass through unmodified", async () => {
+test("non-guarded tools pass through unmodified", () => {
   const fake = { name: "read_batch", run() { return "RAW"; } };
   const [w] = wrapGate([fake], { apiFn: ok(), env: tmpEnv() });
   assert.equal(w, fake);

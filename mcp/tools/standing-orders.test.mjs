@@ -1,4 +1,6 @@
 // Standing orders + destructive tier tests.
+// CARD KILL SWITCH: tests must NEVER spawn a real corner card.
+process.env.LUMO_GATE_NATIVE_ASK = '0';
 // Orders are SESSION-SCOPED (in-process, keyed by state dir; nothing on disk).
 // Regression locks: git add never trips the destructive tier; card body carries
 // full context; orders carry timestamp and decision context.
