@@ -69,17 +69,17 @@ export const snapshotTool = {
 
 export const restoreTool = {
   name: "restore",
-  description: "Restore a labeled checkpoint (git stash apply, or zip extract; refuses differing-file overwrite without force).",
+  description: "Restore a labeled checkpoint (git stash apply, or zip extract; refuses differing-file overwrite without overwrite:true).",
   mutating: true,
   inputSchema: {
     type: "object",
     properties: {
       label: { type: "string" },
-      force: { type: "boolean", description: "Overwrite differing files without asking (zip path)" },
+      overwrite: { type: "boolean", description: "Overwrite differing local files without asking (conflict-resolution flag, not a gate override)" },
     },
     required: ["label"],
   },
-  run({ label, force }, env = process.env) {
+  run({ label, overwrite }, env = process.env) {
     const entry = checkpoints(env).checkpoints.find((c) => c.label === label);
     if (!entry) {
       const available = checkpoints(env).checkpoints.map((c) => c.label).join(", ");
@@ -91,8 +91,8 @@ export const restoreTool = {
         return `restored '${label}' via git stash apply ${entry.sha}`;
       } catch (err) {
         if (!/would be overwritten by merge|conflict/i.test(err.stderr || err.message)) throw err;
-        if (!force) {
-          return `restore refused: working tree conflicts with snapshot '${label}' (local changes would be overwritten); re-call with force:true`;
+        if (!overwrite) {
+          return `restore refused: working tree conflicts with snapshot '${label}' (local changes would be overwritten); re-call with overwrite:true`;
         }
         // Hard overwrite of tracked files from the snapshot commit; untracked stay.
         runGit(["checkout", entry.sha, "--", "."]);
@@ -113,13 +113,13 @@ export const restoreTool = {
         if (a.size !== b.size) differing.push(rel);
       }
     });
-    if (differing.length && !force) {
+    if (differing.length && !overwrite) {
       rmSync(staging, { recursive: true, force: true });
-      return `restore refused: ${differing.length} file(s) differ locally (e.g. ${differing[0]}); re-call with force:true`;
+      return `restore refused: ${differing.length} file(s) differ locally (e.g. ${differing[0]}); re-call with overwrite:true`;
     }
     copyTree(staging, getRoot());
     rmSync(staging, { recursive: true, force: true });
-    return `restored '${label}' from zip${force ? " (forced)" : ""}`;
+    return `restored '${label}' from zip${overwrite ? " (overwritten)" : ""}`;
   },
 };
 

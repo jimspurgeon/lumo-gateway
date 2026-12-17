@@ -188,7 +188,7 @@ test("snapshot (git) records sha without touching working tree; restore applies"
   const refused = restoreTool.run({ label: "wip" });
   assert.ok(refused.includes("restore refused"));
   assert.equal(readFileSync(join(dir, "seed.txt"), "utf8"), "even dirtier\n");
-  restoreTool.run({ label: "wip", force: true });
+  restoreTool.run({ label: "wip", overwrite: true });
   const restored = readFileSync(join(dir, "seed.txt"), "utf8").replace(/\r\n/g, "\n");
   assert.equal(restored, "modified working tree\n");
   // Restore of unknown label lists available.
@@ -197,7 +197,7 @@ test("snapshot (git) records sha without touching working tree; restore applies"
   assert.ok(miss.error.includes("available: wip"));
 });
 
-test("snapshot zip fallback for non-git dir; restore refuses differing files without force", () => {
+test("snapshot zip fallback for non-git dir; restore refuses differing files without overwrite", () => {
   const { dir } = tmpProject();
   writeFileSync(join(dir, "data.txt"), "v1\n");
   const out = snapshotTool.run({ label: "zip1" });
@@ -207,7 +207,7 @@ test("snapshot zip fallback for non-git dir; restore refuses differing files wit
   const refused = restoreTool.run({ label: "zip1" });
   assert.ok(refused.includes("restore refused"));
   assert.equal(readFileSync(join(dir, "data.txt"), "utf8"), "v2-different\n");
-  const forced = restoreTool.run({ label: "zip1", force: true });
-  assert.ok(forced.includes("forced"));
+  const forced = restoreTool.run({ label: "zip1", overwrite: true });
+  assert.ok(forced.includes("overwritten"));
   assert.equal(readFileSync(join(dir, "data.txt"), "utf8"), "v1\n");
 });

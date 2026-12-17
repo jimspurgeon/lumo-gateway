@@ -32,8 +32,6 @@ export const writeChunkedTool = {
       seq: { type: "number", description: "0-based chunk index (chunk only)" },
       data: { type: "string", description: "Chunk text (chunk only)" },
       task_intent: { type: "string", description: "Why this write serves the task (gate input)" },
-      force: { type: "boolean" },
-      force_reason: { type: "string" },
     },
     required: ["mode"],
   },

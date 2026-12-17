@@ -24,8 +24,6 @@ export const writeFileTool = {
       content: { type: "string" },
       overwrite: { type: "boolean", description: "Set true to replace differing existing content" },
       task_intent: { type: "string", description: "Why this write serves the task (gate input)" },
-      force: { type: "boolean", description: "Override a gate block after explicit human confirmation in chat" },
-      force_reason: { type: "string", description: "Quote of the user's chat confirmation backing a force override" },
     },
     required: ["path", "content"],
   },
