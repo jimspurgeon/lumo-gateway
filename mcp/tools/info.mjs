@@ -2,6 +2,7 @@
 // is, where it is rooted, and what is enabled. Removes the discovery cost that
 // made a fresh conversation burn calls figuring out its own tooling.
 import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { getRoot } from "../lib/root.mjs";
 import { isNetworkQuarantined } from "./gate.mjs";
 import { VERSION } from "../lib/version.mjs";
@@ -19,17 +20,32 @@ function gitHead() {
   }
 }
 
+// Tool selection guide - the decision tree other agents keep getting wrong.
+function toolGuide() {
+  return [
+    'HOW TO PICK A TOOL (the lanes, and what is gated where):',
+    '- Reads: read_batch several files in one call; list_tree for structure. Never gated (read-only).',
+    '- Writes: write_file (<8KB), write_chunked (>8KB, verified), edit_files (multi-file exact-string), apply_patch (diffs). ALL are gate-screened at the moment of mutation.',
+    '- Exec: run_cmd / build_and_tail / test_summary. Gated.',
+    '- micro_task: ONE raw lumo-lite API call for transformations (rewrites, extractions, tricky snippets). Pass instruction + optional paths[] (read server-side). NOT gated itself (nothing mutates); you APPLY its returned text via write_file/edit_files, which ARE gated. Cost: fraction of a cent. No agent loop, no shell.',
+    '- omp_task: spawns a headless lumo-lite omp AGENT with its own tools (read/glob/grep/edit/write/bash) for iterative work (multi-file refactors, quoting surgery, bulk edits). NOT gated by the desktop gate; instead omp\'s own auto-approver (SAME shared approver config) judges every tool call INSIDE the run. Mandate must be self-contained; the lite agent sees only your mandate text.',
+    'RULE OF THUMB: transformation (in -> out, one shot) = micro_task. Iterative work needing tools/shell = omp_task. Direct small edit = edit_files yourself. Never use omp_task when micro_task suffices - it is 10-50x the cost.',
+    'LAYERING: omp_task mandates can themselves instruct the lite agent to use restricted tools; scope control comes from your mandate text, not from the harness.',
+  ].join('\n');
+}
 
 export const harnessInfoTool = {
   name: "harness_info",
-  description: "FIRST CALL when starting work: returns harness version, root directory (all paths are relative to it), enabled features, gate state, and tool categories. Zero args, always allowed.",
+  description: "FIRST CALL when starting work: returns harness version, root directory (all paths are relative to it), enabled features, gate state, tool categories, and a decision guide for picking between tools. Zero args, always allowed.",
   inputSchema: { type: "object", properties: {} },
   run() {
     const root = getRoot();
     const env = process.env;
     const features = [];
-    features.push("gate: on (independent lite-API approver for mutating tools; no artificial cap - the only ceiling is API credits, which fail closed)");
+    features.push("gate: on (independent lite-API approver for mutating tools; hard-denies only the purely destructive/malformed/malicious, defers everything plausibly-wanted to the user; no artificial cap - the only ceiling is API credits, which fail closed)");
     features.push("native ask: on by default (escalations pop a corner card for your mouse; opt out with LUMO_GATE_NATIVE_ASK=0)");
+    features.push("timeout semantics: a card that times out or fails to spawn is NOT a denial - park the action, keep working on what needs no authorization, report the parked item to the user when they return");
+    features.push("no force override: there is no model-side bypass of the gate; a blocked action runs only on the user's explicit say-so");
     features.push("advisor: " + (env.LUMO_HARNESS_ADVISE_ON === "1" ? "enabled (advise_plan/advise_diff live)" : "disabled (set LUMO_HARNESS_ADVISE_ON=1 in connector env to enable)"));
     features.push("intel: " + (env.LUMO_HARNESS_INTEL_ON === "1" ? "enabled" : "disabled (stub)"));
     if (isNetworkQuarantined()) features.push("QUARANTINE ACTIVE: a prior command touched the network; all guarded actions will escalate until server restart");
@@ -40,9 +56,11 @@ export const harnessInfoTool = {
       "All filesystem/exec paths resolve RELATIVE to this root and are confined to it. Paths outside it fail; if you need a different project root, ask the user to change LUMO_HARNESS_ROOT in the connector settings and reconnect.",
       "FEATURES:",
       ...features.map((f) => "- " + f),
-      "TOOL CATEGORIES: read_batch/list_tree (reads, batch them), write_file/edit_files/apply_patch/write_chunked (mutations, all gate-screened; >8KB must use write_chunked), run_cmd/build_and_tail/test_summary (exec, cmd /c rules apply), save_state/load_state (cross-conversation memory), snapshot/restore (checkpoints), advise_* (if enabled), gateway_status (usage/quota readout), echo (test).",
-      "GATE CONTRACT: pass task_intent on every mutating call (one sentence of why). Blocked calls: relay the gate reason to the user verbatim; only re-call with force:true after the user explicitly confirms, quoting them in force_reason. Destructive-class commands (rd /s, rm -rf, format, force pushes) are NEVER auto-approved and always reach the human.",
-      "STANDING ORDERS: the human's recorded intentions govern gate judgment in their own words; the file is outside the harness root and model-writes to it are refused.",
+      "",
+      toolGuide(),
+      "",
+      "GATE CONTRACT: pass task_intent on every mutating call (one sentence of why). Blocked calls: relay the gate reason to the user VERBATIM and let them decide. There is no force override and no model-side bypass: a blocked action runs only on the user's explicit say-so, relayed by you and re-executed on their word. If a corner card may be showing for the user, say so. A card that times out or crashes is NOT a denial - park the action, continue other work, report it when they return. Never assume the user denied something you cannot prove they saw. Destructive-class commands (rd /s, rm -rf, format, force pushes) are NEVER auto-approved and always reach the human.",
+      "STANDING ORDERS: the human's recorded intentions govern gate judgment in their own words. SESSION-SCOPED: kept in server memory for this connector session only, stamped with timestamp and decision context, captured via the corner card (Allow + remember). Model attempts to read or modify the store are auto-denied; there is no file on disk.",
       "STATE DIR: " + stateDir(env),
     ].join("\n");
   },
