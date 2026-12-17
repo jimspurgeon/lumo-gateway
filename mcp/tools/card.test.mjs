@@ -1,6 +1,7 @@
-// Card wiring tests: approveGuardedWithCard choke point, fail-closed behavior.
+// Card wiring tests: approveGuardedWithCard choke point, fail-closed behavior,
+// and TIMEOUT-PARK semantics: a timed-out or crashed card is NOT a denial -
+// the returned reason must say so and instruct parking the action.
 // All spawns are dependency-injected - no GUI ever appears during tests.
-// Single quotes throughout (wire-safety: no escaped-quote sequences).
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ test('allowed verdict passes through untouched (no card spawn)', async () => {
   assert.equal(res.forced, undefined);
 });
 
-test('blocked verdict with no flag set now routes to the card (default ON)', async () => {
+test('blocked verdict with no flag set routes to the card (default ON)', async () => {
   const env = tmpEnv(); // no LUMO_GATE_NATIVE_ASK key at all
   const res = await approveGuardedWithCard(CALL(env), {
     apiFn: denyApprover,
@@ -41,7 +42,7 @@ test('blocked verdict with no flag set now routes to the card (default ON)', asy
     env,
   });
   assert.equal(res.allowed, false);
-  assert.ok(res.reason.includes('[human consulted via card; explicitly denied]'), 'card consulted without any flag');
+  assert.ok(res.reason.includes('explicitly denied by the user'), 'deny is labeled the user\'s explicit act');
 });
 
 test('LUMO_GATE_NATIVE_ASK=0 opts out to chat-only escalation', async () => {
@@ -63,13 +64,16 @@ test('blocked verdict with card ALLOW executes with forced stamp', async () => {
   assert.ok(res.reason.includes('corner card'));
 });
 
-test('timeout (AUTO_DENY) and spawn failure (null) both fail closed', async () => {
+test('TIMEOUT and spawn failure are NOT denials: park semantics, fail closed', async () => {
   const env = tmpEnv();
   const timeout = await approveGuardedWithCard(CALL(env), { apiFn: denyApprover, askFn: async () => 'AUTO_DENY', env });
-  assert.equal(timeout.allowed, false);
+  assert.equal(timeout.allowed, false, 'still blocked');
+  assert.ok(timeout.reason.includes('NOT a denial'), 'timeout must be labeled not-a-denial');
+  assert.ok(timeout.reason.includes('PARK'), 'park instruction present');
   const spawnFail = await approveGuardedWithCard(CALL(env), { apiFn: denyApprover, askFn: async () => null, env });
-  assert.equal(spawnFail.allowed, false);
-  assert.ok(spawnFail.reason.includes('no explicit allow recorded'));
+  assert.equal(spawnFail.allowed, false, 'still blocked');
+  assert.ok(spawnFail.reason.includes('NOT a denial'), 'crash must be labeled not-a-denial');
+  assert.ok(spawnFail.reason.includes('PARK'), 'park instruction present');
 });
 
 test('destructive-class commands reach the card with the tier named in the body', async () => {

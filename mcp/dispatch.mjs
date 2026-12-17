@@ -55,11 +55,13 @@ export async function approveGuardedWithCard(call, opts = {}) {
       return { allowed: true, forced: true, reason: 'human allowed via corner card; standing order recorded: ' + rule };
     }
   }
-  const how = answer === 'DENY' ? 'explicitly denied' : 'no explicit allow recorded';
+  const how = answer === 'DENY'
+    ? 'explicitly denied by the user'
+    : 'card timed out or could not display - the user may be AWAY, this is NOT a denial';
   return {
     allowed: false,
     forced: false,
-    reason: (verdict.reason || 'gate blocked') + ' [human consulted via card; ' + how + ']',
+    reason: (verdict.reason || 'gate blocked') + ' [human consulted via card; ' + how + '. If not denied: PARK this action - do not retry it, do not treat it as refused. Continue with work that needs no authorization, and tell the user plainly that this decision is waiting for them.]',
   };
 }
 
