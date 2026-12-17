@@ -6,6 +6,19 @@ import { getRoot } from "../lib/root.mjs";
 import { isNetworkQuarantined } from "./gate.mjs";
 import { VERSION } from "../lib/version.mjs";
 import { stateDir } from "../../gateway/usage.mjs";
+import { execSync } from 'node:child_process';
+
+// Live git HEAD of the harness directory, or 'unknown'. Compare against the
+// repo to verify the RUNNING server matches the code on disk.
+function gitHead() {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    return execSync('git rev-parse --short HEAD', { cwd: join(here, '..'), windowsHide: true }).toString().trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
 
 export const harnessInfoTool = {
   name: "harness_info",
@@ -21,6 +34,7 @@ export const harnessInfoTool = {
     features.push("intel: " + (env.LUMO_HARNESS_INTEL_ON === "1" ? "enabled" : "disabled (stub)"));
     if (isNetworkQuarantined()) features.push("QUARANTINE ACTIVE: a prior command touched the network; all guarded actions will escalate until server restart");
     return [
+      'BUILD: ' + gitHead(),
       "lumo-harness " + VERSION,
       "ROOT: " + root,
       "All filesystem/exec paths resolve RELATIVE to this root and are confined to it. Paths outside it fail; if you need a different project root, ask the user to change LUMO_HARNESS_ROOT in the connector settings and reconnect.",
