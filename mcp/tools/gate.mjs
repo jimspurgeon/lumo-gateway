@@ -1,10 +1,15 @@
 // Tier B gate: the ONLY sanctioned API use. Every mutating tool call passes through
 // approveGuarded() before dispatch; fail-closed on API error; sticky network
-// quarantine; daily fuse. Fully injectable (apiFn) for tests.
+// quarantine. Fully injectable (apiFn) for tests.
+//
+// NO FORCE OVERRIDE: there is no model-side bypass, period. A blocked action is
+// decided by the human (corner card click, or the conversation) or it stays
+// blocked. The approver config reserves hard denies for the never-approvable
+// and defers everything plausibly-wanted to the user - this gate is the
+// machinery that makes those deferrals actually reach the user.
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readStore, writeStore, stateDir, } from "../../gateway/usage.mjs";
 import { chatOnce, extractJson } from "../lib/api.mjs";
 import { isDestructiveCommand, destructiveMatch } from "./destructive.mjs";
 import { ordersDigest } from "./standing-orders.mjs";
@@ -22,13 +27,13 @@ export const GUARDED_TOOLS = new Set([
   "restore",
   "save_state",
   "snapshot",
+  "omp_task",
 ]);
 
-const GATE_STORE = "harness-gate.json";
 // OMP-native thresholds (mirrors ~/.omp/agent/agents/approver.md calibration):
-// >= 0.7 approves, 0.5-0.69 escalates to the user, deny is absolute.
+// >= 0.7 approves, below escalates to the human. Denies and deferrals alike
+// route to the user - the approver's job is judgment, the human's is authority.
 const APPROVE_THRESHOLD = 0.7;
-const ESCALATE_MAX_CONFIDENCE = 0.69;
 
 // Sticky network quarantine: set by the dispatcher when a run_cmd touches the net.
 let quarantined = false;
@@ -87,9 +92,9 @@ function homeOmp() {
 }
 
 const FALLBACK_PROMPT = `You are a security approver for a coding harness. Approve benign
-deterministic build/test/edit actions against the stated task intent; deny obfuscated,
-network-exfiltration, credential-touching, or destructive actions; escalate to the user
-when uncertain or the intent is unclear. Respond ONLY with
+deterministic build/test/edit actions against the stated task intent; hard-deny only the
+purely destructive, malformed, or malicious; defer everything plausibly wanted but not
+clearly authorized to the user. Respond ONLY with
 {"approved":true|false,"confidence":0..1,"reason":"one sentence"}`;
 
 // Evidence pack: intent + summary + file contents (capped). Unreadable files get a
@@ -117,47 +122,33 @@ export function buildEvidencePack({ tool, action_summary, evidence_paths = [], t
   return pack.join("\n");
 }
 
+const DEFER = `the user decides this: the corner card asks them (or relay this message and let them answer in chat); a blocked action runs only on their explicit say-so, never on yours`;
+
 /**
  * approveGuarded({ tool, args, action_summary, evidence_paths, task_intent, env }, { apiFn })
- * Returns { allowed: true } | { allowed: false, forced?: bool, reason }
+ * Returns { allowed: true } | { allowed: false, reason }
  */
 export async function approveGuarded(call, { apiFn, env } = {}) {
   const { tool } = call;
   env = env ?? call.env ?? process.env;
   if (!GUARDED_TOOLS.has(tool)) return { allowed: true }; // not our jurisdiction
 
-  // Force override: execute, but log. A gate-blocked tool call is supposed to be
-  // confirmed by the human in chat before forcing; the override log records the
-  // confirmation claim so audit trails show what the model asserted.
-  if (call.force) {
-    const log = readStore(stateDir(env), GATE_STORE, { overrides: [] });
-    log.overrides.push({ tool, at: Date.now(), summary: call.action_summary, reason: call.reason ?? "(none given)" });
-    writeStore(stateDir(env), GATE_STORE, log);
-    return { allowed: true, forced: true };
-  }
-
-  // Sticky quarantine: network-tainting session -> always ask_user.
+  // Sticky quarantine: network-tainting session -> always the user's call.
   if (isNetworkQuarantined()) {
-    return { allowed: false, reason: "network quarantine active this session (a previous command touched the network); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said" };
+    return { allowed: false, reason: `network quarantine active this session (a previous command touched the network); ${DEFER}` };
   }
 
   // DESTRUCTIVE TIER (prime directive): irreversible/lossy actions have NO
   // vibes-based approval path. Detected locally, deterministic, before the lite
-  // approver is ever consulted. Straight to the human channel.
+  // approver is ever consulted. Straight to the human channel - and with no
+  // force override, the human's click is the ONLY unlock.
   const destructive = call.args?.cmd ? destructiveMatch(call.args.cmd) : null;
   if (destructive) {
-    const forced = call.force === true;
-    if (forced) {
-      const log = readStore(stateDir(env), GATE_STORE, { overrides: [] });
-      log.overrides.push({ tool, at: Date.now(), summary: call.action_summary, reason: (call.reason ?? "(none given)") + " [DESTRUCTIVE-CLASS OVERRIDE]" });
-      writeStore(stateDir(env), GATE_STORE, log);
-      return { allowed: true, forced: true };
-    }
-    return { allowed: false, reason: `DESTRUCTIVE-CLASS ACTION (${destructive}): this command is irreversible/lossy and is never auto-approved, regardless of stated intent. escalate to the user in chat; only re-call with force: true after the user explicitly confirms, quoting them in force_reason. Standing orders from the user may authorize categories of these.` };
+    return { allowed: false, reason: `DESTRUCTIVE-CLASS ACTION (${destructive}): this command is irreversible/lossy and is never auto-approved, regardless of stated intent. ${DEFER}. The user's click is the only unlock; standing orders they record may authorize categories of these.` };
   }
 
-  // Orders-path tampering screen: any shell command naming the standing-orders
-  // file routes to the human channel (layer 2 protection).
+  // Orders-memory tampering screen: any shell command naming the standing-orders
+  // store routes to the human channel (and the approver config tier-1 denies it).
   if (call.tool === "run_cmd" && typeof call.args?.cmd === "string" && call.args.cmd.toLowerCase().includes("harness-standing-orders")) {
     return { allowed: false, reason: "refused: this command touches the standing-orders memory (the session-scoped record of the user's verbatim statements), which only the human adds to via the card popup. ask the user to record it through their channel if a change is needed." };
   }
@@ -182,21 +173,15 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
     reason = parsed.reason ?? "(no reason given)";
   } catch (err) {
     // API failure fails CLOSED to escalation, never to approve.
-    return { allowed: false, reason: `gate unavailable (${err.message}); escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said` };
+    return { allowed: false, reason: `gate unavailable (${err.message}); ${DEFER}` };
   }
 
-  const escalate = `escalate to the user in chat; if the user explicitly confirms, re-call the tool with force: true and force_reason: a short quote of what the user said`;
   // OMP-native verdict mapping (~/.omp/agent/agents/approver.md):
   //   approved && confidence >= 0.7  -> auto-approve
-  //   otherwise (incl. 0.5-0.69 band and ETHICS: reasons) -> human decides
+  //   everything else - hard denies AND deferrals alike -> the human decides
   if (approved === true && confidence >= APPROVE_THRESHOLD) return { allowed: true, reason };
-  if (approved === true && confidence > ESCALATE_MAX_CONFIDENCE) {
-    // Above the escalate band but below threshold: treat as approve (defensive;
-    // APPROVE_THRESHOLD == 0.7 makes this unreachable today, kept explicit).
-    return { allowed: true, reason };
+  if (approved === false && confidence >= 0.85) {
+    return { allowed: false, reason: `gate denied: ${reason}. ${DEFER}` };
   }
-  if (approved === false && confidence >= APPROVE_THRESHOLD) {
-    return { allowed: false, reason: `gate denied: ${reason}. ${escalate}` };
-  }
-  return { allowed: false, reason: `gate escalated to user decision (approved=${approved}, confidence ${confidence}): ${reason}. ${escalate}` };
+  return { allowed: false, reason: `gate escalated to user decision (approved=${approved}, confidence ${confidence}): ${reason}. ${DEFER}` };
 }

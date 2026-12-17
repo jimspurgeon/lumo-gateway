@@ -12,19 +12,44 @@
 // not micromanagement. omp's auto-approver screens mutations against the
 // mandate using the shared approver config.
 //
+// GATED AT INVOCATION (user order): omp's internal auto-approver treats the
+// mandate prompt as USER INTENT by design - so a malicious or over-broad
+// mandate would be rubber-stamped inside the run. The only checkpoint that can
+// judge the mandate itself is the harness gate AT LAUNCH TIME. omp_task is a
+// GUARDED tool: the desktop gate sees the FULL mandate text in its evidence
+// pack (carried by the action summary) and can block the launch before any
+// lite agent spawns. Inside the run, omp's approver remains the second
+// checkpoint for per-call judgment - one rulebook, two joints.
+//
 // TRUST CHAIN: desktop authors the mandate -> harness gate screens the LAUNCH
-// -> omp's auto-approver screens tool calls INSIDE the run against the mandate
-// -> the corner card keeps the human reachable end to end. There is NO force
-// override anywhere in this chain: a blocked action is decided by the user's
-// own click or it stays blocked.
+// (mandate text in evidence) -> omp's auto-approver screens tool calls INSIDE
+// the run against the mandate -> the corner card keeps the human reachable
+// end to end.
+//
+// WIRE DISCIPLINE: the mandate is long free text and a prime wire-corruption
+// vector. SPLIT large/complex/escape-heavy mandates into several small
+// omp_task calls, or spool the mandate to a file with write_chunked first.
 import { spawn } from 'node:child_process';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { resolveInRoot } from '../lib/confine.mjs';
 
 const TOOL_ALLOWLIST_DEFAULT = 'read,glob,grep,edit,write,bash';
 
+// Spool the mandate to a temp file for SPAWNING: Windows command-line limits
+// and quoting hazards make the spooled form safer for long mandates; the file
+// lives only for the call duration and is removed after.
+function spoolMandate(mandate) {
+  const dir = mkdtempSync(join(tmpdir(), 'lumo-mandate-'));
+  const file = join(dir, 'mandate.txt');
+  writeFileSync(file, mandate, 'utf8');
+  return { dir, file };
+}
+
 export const ompTaskTool = {
   name: 'omp_task',
-  description: 'Delegate ONE atomic task to a headless lumo-lite omp agent. Give a precise self-contained mandate (exact files, exact operations, exact done-condition). The lite agent has a practical tool set (read/glob/grep/edit/write/bash), light thinking, and runaway-brake ceilings (time, spend) - but no session persistence and no scope extension; it works exactly the mandate. Use for: mechanical multi-file refactors, tricky quoting/escaping surgery, bulk transformations too large or corruption-prone to push over the tool-call wire. Results come back as text. The desktop agent keeps the plan; this call only executes the mandate. Mutations inside the run are screened by the omp auto-approver against the shared approver config. Scope the mandate to the task; do not pad it with warnings - the auto-approver judges against the mandate text.',
+  description: 'Delegate ONE atomic task to a headless lumo-lite omp agent. Give a precise self-contained mandate (exact files, exact operations, exact done-condition). The lite agent has a practical tool set (read/glob/grep/edit/write/bash), light thinking, and runaway-brake ceilings (time, spend) - but no session persistence and no scope extension; it works exactly the mandate. The harness GATE screens this launch because omp\'s internal approver treats the mandate as user intent and cannot judge it: the FULL mandate text reaches the gate\'s evidence pack via the action summary, so a malicious or over-broad mandate is blocked before any lite agent spawns. Mutations inside the run are screened by omp\'s auto-approver (shared approver config). WIRE SAFETY: keep mandates short and plain - long/escape-heavy mandate text is the top cause of corrupted tool calls; split big jobs into several small calls, or spool the mandate via write_chunked and have the run read it. DELEGATE BY DEFAULT: any awkward, tricky, or corruption-prone sequence of operations SHOULD be delegated here rather than attempted as awkward direct tool calls from the desktop agent.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -36,15 +61,15 @@ export const ompTaskTool = {
     },
     required: ['mandate', 'task_intent'],
   },
-  mutating: false,
+  mutating: true,
   async run(args) {
     const mandate = String(args.mandate || '').trim();
     if (!mandate) return 'ERROR: mandate required';
-    if (mandate.length > 8000) return 'ERROR: mandate too long (8000 char cap) - split the work into smaller atomic tasks';
+    if (mandate.length > 8000) return 'ERROR: mandate too long - split the work into smaller atomic tasks';
     const cwd = args.cwd ? resolveInRoot(args.cwd) : undefined;
     const tools = String(args.tools || TOOL_ALLOWLIST_DEFAULT);
     const maxTime = Math.min(Math.max(Number(args.max_time_sec) || 600, 30), 1800);
-
+    const spool = spoolMandate(mandate);
     const cliArgs = [
       '-p', '--no-session', '--no-extensions', '--no-skills', '--no-rules',
       '--no-context-files', '--no-lsp', '--no-title', '--no-pty',
@@ -54,10 +79,9 @@ export const ompTaskTool = {
       '--max-cost', '0.50',
       '--approval-mode', 'always-ask',
       '--model', 'lumo-api/lumo-lite',
-      mandate,
+      'Read the mandate in ' + spool.file + ' and execute it exactly.',
     ];
     if (cwd) cliArgs.splice(2, 0, '--cwd', cwd);
-
     return await new Promise((resolve) => {
       const proc = spawn('omp', cliArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env });
       let out = '';
@@ -66,10 +90,11 @@ export const ompTaskTool = {
       proc.stdout.on('data', (d) => (out += d));
       proc.stderr.on('data', (d) => (err += d));
       const killer = setTimeout(() => { killed = true; try { proc.kill(); } catch {} }, maxTime * 1000 + 15000);
-      proc.on('error', (e) => { clearTimeout(killer); resolve('ERROR: omp spawn failed: ' + e.message); });
+      proc.on('error', (e) => { clearTimeout(killer); try { rmSync(spool.dir, { recursive: true, force: true }); } catch {} resolve('ERROR: omp spawn failed: ' + e.message); });
       proc.on('close', (code) => {
         clearTimeout(killer);
-        if (killed) resolve('RESULT: (killed at time ceiling ' + maxTime + 's)\n' + (out || err).slice(-4000));
+        try { rmSync(spool.dir, { recursive: true, force: true }); } catch {}
+        if (killed) resolve('RESULT: (killed at time ceiling ' + maxTime + 's)' + String.fromCharCode(10) + (out || err).slice(-4000));
         else if (code === 0) resolve(('RESULT: ' + out).slice(0, 20000));
         else resolve('RESULT: (omp exit ' + code + ') ' + (out || err).slice(-4000));
       });

@@ -73,7 +73,7 @@ test("gate: destructive command blocked regardless of intent claims", async () =
   assert.ok(res.reason.includes("DESTRUCTIVE-CLASS"));
 });
 
-test("gate: destructive command force path requires and logs the override", async () => {
+test("REGRESSION LOCK: destructive command stays blocked even with force - the human's click is the only unlock", async () => {
   const env = tmpEnv();
   const res = await approveGuarded({
     tool: "run_cmd",
@@ -84,8 +84,8 @@ test("gate: destructive command force path requires and logs the override", asyn
     reason: "user said 'yeah clean it up'",
     env,
   }, { apiFn: ok });
-  assert.equal(res.allowed, true);
-  assert.equal(res.forced, true);
+  assert.equal(res.allowed, false, "force must never unlock a destructive command");
+  assert.equal(res.forced, undefined);
 });
 
 test("gate: session-orders tampering command refused before approver runs", async () => {
