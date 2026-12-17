@@ -12,6 +12,7 @@ import { GATEWAY_TOOLS } from "./tools/gateway.mjs";
 import { INTEL_TOOLS } from "./tools/intel.mjs";
 import { MICRO_TOOLS } from "./tools/micro-task.mjs";
 import { OMP_TASK_TOOLS } from "./tools/delegate.mjs";
+import { INTENT_TOOLS } from "./tools/intent-cache.mjs";
 
 // Full registry, phase-ordered. GUARDED_TOOLS (P3) covers every entry with mutating:true.
 export const REGISTRY = [
@@ -28,6 +29,7 @@ export const REGISTRY = [
   ...INTEL_TOOLS,
   ...MICRO_TOOLS,
   ...OMP_TASK_TOOLS,
+  ...INTENT_TOOLS,
 ];
 
 export function buildRegistry() {

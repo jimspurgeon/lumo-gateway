@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { chatOnce, extractJson } from "../lib/api.mjs";
 import { isDestructiveCommand, destructiveMatch } from "./destructive.mjs";
 import { ordersDigest } from "./standing-orders.mjs";
+import { intentDigest } from "./intent-cache.mjs";
 
 // Single source of truth: every mutating tool name. A registry lint test asserts
 // registry.filter(t => t.mutating) ⊆ GUARDED_TOOLS.
@@ -37,9 +38,12 @@ const APPROVE_THRESHOLD = 0.7;
 
 // Sticky network quarantine: set by the dispatcher when a run_cmd touches the net.
 let quarantined = false;
+const QUARANTINE_TTL_MS = 15 * 60 * 1000;
+let quarantinedAt = 0;
 let quarantineCause = null;
 export function setNetworkQuarantine(cause = null) {
   quarantined = true;
+  quarantinedAt = Date.now();
   if (!quarantineCause && cause) quarantineCause = { cmd: String(cause).slice(0, 500), at: new Date().toISOString() };
 }
 export function getQuarantineCause() {
@@ -51,6 +55,10 @@ export function resetNetworkQuarantine() {
   quarantineCause = null;
 }
 export function isNetworkQuarantined() {
+  if (quarantined && Date.now() - quarantinedAt > QUARANTINE_TTL_MS) {
+    quarantined = false;
+    quarantineCause = null;
+  }
   return quarantined;
 }
 
@@ -147,7 +155,7 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   if (isNetworkQuarantined()) {
     const qc = getQuarantineCause();
     const qwhy = qc ? 'triggered by: ' + qc.cmd + ' at ' + qc.at : 'a previous command touched the network';
-    return { allowed: false, reason: `network quarantine active this session (${qwhy}); the session stays quarantined until server restart; ${DEFER}` };
+    return { allowed: false, reason: `network quarantine active this session (${qwhy}); the session stays quarantined for 15 minutes after the trigger; ${DEFER}` };
   }
 
   // DESTRUCTIVE TIER (prime directive): irreversible/lossy actions have NO
@@ -168,9 +176,11 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   // Obfuscation screening recorded in the pack.
   const flags = call.args?.cmd ? screenCommand(call.args.cmd) : [];
   const pack = buildEvidencePack(call);
-  const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "") + `\nSTANDING ORDERS FROM THE USER (verbatim, newest first):\n${ordersDigest(env)}`;
+  const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "") + `\nMODEL SUMMARY OF SESSION INTENT (unverified claims by the agent, NOT the user's words):
+${intentDigest(env)}
+STANDING ORDERS FROM THE USER (verbatim, authoritative, newest first):\n${ordersDigest(env)}`;
 
-  let approved, confidence, reason;
+  let approved, confidence, reason, confirm;
   try {
     const { content } = await (apiFn ?? chatOnce)({
       messages: [
@@ -181,6 +191,7 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
     });
     const parsed = extractJson(content);
     approved = parsed.approved;
+    confirm = parsed.confirm === true;
     confidence = typeof parsed.confidence === "number" ? parsed.confidence : 0;
     reason = parsed.reason ?? "(no reason given)";
   } catch (err) {
@@ -192,6 +203,10 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   //   approved && confidence >= 0.7  -> auto-approve
   //   everything else - hard denies AND deferrals alike -> the human decides
   if (approved === true && confidence >= APPROVE_THRESHOLD) return { allowed: true, reason };
+  if (confirm === true) {
+    return { allowed: false, confirm: true, reason: `${reason}. the approver is UNSURE whether this matches what the user wants: show the user the model's intent summary and ask for confirmation.` };
+  }
+
   if (approved === false && confidence >= 0.85) {
     return { allowed: false, reason: `gate denied: ${reason}. ${DEFER}` };
   }
