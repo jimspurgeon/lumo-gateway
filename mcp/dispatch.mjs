@@ -1,55 +1,65 @@
 // Guarded dispatcher: wraps tool.run with gate approval for GUARDED_TOOLS members.
 // Async-aware: the protocol layer already awaits run results.
 // Card wiring: every blocked gate verdict flows through approveGuardedWithCard,
-// the single choke point for the OS-level human channel (corner card), enabled
-// via LUMO_GATE_NATIVE_ASK=1 in the connector env. Fail-closed everywhere.
-import { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine } from "./tools/gate.mjs";
-import { nativeAsk } from "./lib/native-ask.mjs";
-import { ordersDigest } from "./tools/standing-orders.mjs";
+// the single choke point for the OS-level human channel (corner card), ON BY
+// DEFAULT (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed everywhere.
+// ALLOW_ORDER verdicts record the typed rule as a standing order (human words)
+// before executing.
+import { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine } from './tools/gate.mjs';
+import { nativeAsk } from './lib/native-ask.mjs';
+import { ordersDigest, recordStandingOrder } from './tools/standing-orders.mjs';
 
 // Compose the card body: the action, the gate reason, the model's claims
 // (labeled as claims), and standing-order context.
-function cardBody(tool, verdict, args) {
+function cardBody(tool, verdict, args, env) {
   const summary = verdict.summary || (args && args.cmd) || JSON.stringify(args).slice(0, 200);
-  const reason = String(verdict.reason || "").split("; escalate")[0].trim() + ".";
+  const reason = String(verdict.reason || '').split('; escalate')[0].trim() + '.';
   const lines = [
-    "GATE ESCALATION - your decision is required.",
-    "",
-    "ACTION (" + tool + "): " + summary,
-    "",
+    'GATE ESCALATION - your decision is required.',
+    '',
+    'ACTION (' + tool + '): ' + summary,
+    '',
     "GATE'S REASON:",
     reason,
-    "",
-    "THE MODEL CLAIMS:",
-    "- task intent: " + ((args && args.task_intent) || "(not stated)"),
-    args && args.force_reason ? "- your prior confirmation: " + args.force_reason : "",
+    '',
+    'THE MODEL CLAIMS:',
+    '- task intent: ' + ((args && args.task_intent) || '(not stated)'),
+    args && args.force_reason ? '- your prior confirmation: ' + args.force_reason : '',
     "(Claims are the model's words, not yours. Judge them against what you recall of this conversation.)",
-    "",
-    "STANDING ORDERS (yours, verbatim):",
-    ordersDigest(),
-    "",
-    "Allow = this action runs. Deny = it does not.",
+    '',
+    'STANDING ORDERS (yours, verbatim):',
+    ordersDigest(env),
+    '',
+    'Allow = this action runs. Deny = it does not. Type a rule with Allow + remember to record it verbatim for future decisions.',
   ].filter(Boolean);
-  return lines.join("\n");
+  return lines.join('\n');
 }
 
 // Single choke point: every blocked gate verdict flows through here when native
-// ask is on by default (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed: DENY, timeout (AUTO_DENY), or spawn failure (null)
-// all leave the action blocked with the card context appended.
+// ask is on by default (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed: DENY,
+// timeout (AUTO_DENY), or spawn failure (null) all leave the action blocked with
+// the card context appended.
 export async function approveGuardedWithCard(call, opts = {}) {
   const verdict = await approveGuarded(call, opts);
   if (verdict.allowed) return verdict;
-  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK === "0") return verdict;
+  if (!call.env || call.env.LUMO_GATE_NATIVE_ASK === '0') return verdict;
   const withSummary = Object.assign({}, verdict, { summary: call.action_summary });
-  const answer = await (opts.askFn || nativeAsk)(cardBody(call.tool, withSummary, call.args), { env: call.env });
-  if (answer === "ALLOW") {
-    return { allowed: true, forced: true, reason: "human allowed via corner card: " + (verdict.reason || "") };
+  const answer = await (opts.askFn || nativeAsk)(cardBody(call.tool, withSummary, call.args, call.env), { env: call.env });
+  if (answer === 'ALLOW') {
+    return { allowed: true, forced: true, reason: 'human allowed via corner card: ' + (verdict.reason || '') };
   }
-  const how = answer === "DENY" ? "explicitly denied" : "no explicit allow recorded";
+  if (typeof answer === 'string' && answer.startsWith('ALLOW_ORDER::')) {
+    const rule = answer.slice('ALLOW_ORDER::'.length).trim();
+    if (rule) {
+      recordStandingOrder(rule, 'via corner card', call.env);
+      return { allowed: true, forced: true, reason: 'human allowed via corner card; standing order recorded: ' + rule };
+    }
+  }
+  const how = answer === 'DENY' ? 'explicitly denied' : 'no explicit allow recorded';
   return {
     allowed: false,
     forced: false,
-    reason: (verdict.reason || "gate blocked") + " [human consulted via card; " + how + "]",
+    reason: (verdict.reason || 'gate blocked') + ' [human consulted via card; ' + how + ']',
   };
 }
 
@@ -63,7 +73,7 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
           tool: tool.name,
           args,
           action_summary: summarize(tool.name, args),
-          task_intent: args.task_intent ?? "(not stated)",
+          task_intent: args.task_intent ?? '(not stated)',
           evidence_paths: args.evidence_paths ?? [],
           force: args.force === true,
           reason: args.force_reason,
@@ -82,29 +92,29 @@ export function wrapGate(toolsRegistry, { apiFn, env = process.env } = {}) {
 // network-touching command taints the session before the gate sees the NEXT
 // guarded call.
 export function noteCommandForQuarantine(tool, args) {
-  if (tool === "run_cmd" && typeof args?.cmd === "string" && commandTouchesNetwork(args.cmd)) {
+  if (tool === 'run_cmd' && typeof args?.cmd === 'string' && commandTouchesNetwork(args.cmd)) {
     setNetworkQuarantine();
   }
 }
 
-export { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine, isNetworkQuarantined } from "./tools/gate.mjs";
+export { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine, isNetworkQuarantined } from './tools/gate.mjs';
 
 function summarize(tool, args = {}) {
   switch (tool) {
-    case "run_cmd":
-    case "build_and_tail":
+    case 'run_cmd':
+    case 'build_and_tail':
       return `run command: ${args.cmd}`;
-    case "write_file":
+    case 'write_file':
       return `write ${args.path}`;
-    case "edit_files":
-      return `edit ${(args.edits ?? []).map((e) => e.path).join(", ")}`;
-    case "apply_patch":
-      return "apply patch";
-    case "save_state":
+    case 'edit_files':
+      return `edit ${(args.edits ?? []).map((e) => e.path).join(', ')}`;
+    case 'apply_patch':
+      return 'apply patch';
+    case 'save_state':
       return `save state '${args.name}'`;
-    case "snapshot":
+    case 'snapshot':
       return `snapshot '${args.label}'`;
-    case "restore":
+    case 'restore':
       return `restore '${args.label}'`;
     default:
       return JSON.stringify(args).slice(0, 200);

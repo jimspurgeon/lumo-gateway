@@ -10,6 +10,7 @@ import { INFO_TOOLS } from "./tools/info.mjs";
 import { ADVISOR_TOOLS } from "./tools/advisor.mjs";
 import { GATEWAY_TOOLS } from "./tools/gateway.mjs";
 import { INTEL_TOOLS } from "./tools/intel.mjs";
+import { MICRO_TOOLS } from "./tools/micro-task.mjs";
 import { omptaskStub } from "./tools/delegate.mjs";
 
 // Full registry, phase-ordered. GUARDED_TOOLS (P3) covers every entry with mutating:true.
@@ -25,6 +26,7 @@ export const REGISTRY = [
   ...ADVISOR_TOOLS,
   ...GATEWAY_TOOLS,
   ...INTEL_TOOLS,
+  ...MICRO_TOOLS,
   omptaskStub,
 ];
 
