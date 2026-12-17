@@ -3,6 +3,6 @@
     "node": ">=22.13 <25"
   },
   "scripts": {
-    "test": "node --test mcp/registry.test.mjs mcp/lib/protocol.test.mjs mcp/tools/advisor.test.mjs mcp/tools/exec.test.mjs mcp/tools/fs.test.mjs mcp/tools/gate.test.mjs mcp/tools/gateway.test.mjs mcp/tools/write.test.mjs mcp/tools/write-chunked.test.mjs"
+    "test": "node --test mcp/registry.test.mjs mcp/lib/protocol.test.mjs mcp/tools/advisor.test.mjs mcp/tools/exec.test.mjs mcp/tools/fs.test.mjs mcp/tools/gate.test.mjs mcp/tools/gateway.test.mjs mcp/tools/write.test.mjs mcp/tools/write-chunked.test.mjs mcp/tools/standing-orders.test.mjs mcp/tools/card.test.mjs mcp/tools/micro-task.test.mjs mcp/tools/card-parse.test.mjs"
   }
 }
