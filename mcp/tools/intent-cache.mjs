@@ -6,9 +6,11 @@
 // its own record:
 //   - the agent's running summary of what the user wants (UNVERIFIED claims)
 //   - the user's confirmed intentions (intent-card answers, authoritative)
-// A conversation is identified by the intent text the agent states: a
-// state_intent whose summary matches an existing record resumes it; otherwise a
-// new record is created. Records are never evicted while the server runs -
+// A conversation is identified by an explicit short LABEL the agent supplies
+// with state_intent (e.g. "lumo-gateway gate overhaul") and reuses every turn,
+// so rewording the summary never splits the record. Without a label (or when a
+// label is new), a summary whose wording overlaps an existing record's intent
+// text resumes that record. Records are never evicted while the server runs -
 // they expire only when the process exits (desktop quit). Nothing on disk.
 const STORES = new Map();
 
@@ -33,8 +35,21 @@ function similarity(aWords, bWords) {
   return inter / union;
 }
 
-function matchConversation(st, summaryText) {
+function normLabel(s) {
+  return norm(s).join(' ');
+}
+
+function matchConversation(st, summaryText, label = null) {
   const words = norm(summaryText);
+  // 1. Explicit label: an exact match always wins, and never splits a chat
+  //    however much the summary wording changes from turn to turn.
+  if (label) {
+    const want = normLabel(label);
+    if (want) {
+      const byLabel = st.convs.find((c) => c.label && normLabel(c.label) === want);
+      if (byLabel) return byLabel;
+    }
+  }
   let best = null, bestSim = 0;
   for (const c of st.convs) {
     // Compare against every summary this conversation has stated (intent
@@ -44,7 +59,12 @@ function matchConversation(st, summaryText) {
       if (sim > bestSim) { bestSim = sim; best = c; }
     }
   }
-  return bestSim >= 0.5 ? best : null;
+  if (bestSim >= 0.5) {
+    // A new label on an existing record: adopt it so future turns match it.
+    if (label && !best.label) best.label = String(label).slice(0, 120);
+    return best;
+  }
+  return null;
 }
 
 function activeConversation(env) {
@@ -54,14 +74,15 @@ function activeConversation(env) {
 
 // SET semantics for the summary: refreshing replaces the stale text; each
 // state_intent call bumps the turn counter of the conversation it belongs to.
-export function recordIntentSummary(summary, note, env = process.env) {
+export function recordIntentSummary(summary, note, env = process.env, label = null) {
   const st = store(env);
   const text = String(summary).slice(0, 2000);
-  let c = matchConversation(st, text);
+  let c = matchConversation(st, text, label);
   if (!c) {
-    c = { id: ++st.nextId, intents: [], confirmations: [], seq: 0 };
+    c = { id: ++st.nextId, label: label ? String(label).slice(0, 120) : null, intents: [], confirmations: [], seq: 0 };
     st.convs.push(c);
   }
+  if (label) c.label = String(label).slice(0, 120);
   c.seq += 1;
   c.ts = Date.now();
   c.iso = new Date().toISOString();
@@ -153,13 +174,14 @@ export const stateIntentTool = {
     type: 'object',
     properties: {
       summary: { type: 'string', description: 'Plain-language summary of what the user wants right now, plus any directives in force. No command text, paths, or jargon - this is shown to the user on the intent card.' },
+      conversation: { type: 'string', description: 'A short stable label for THIS conversation (e.g. "gate memory fix"). Pass the same label every turn so the memory follows this chat even when your summary wording changes.' },
       task_intent: { type: 'string', description: 'Why (audit trail).' },
     },
     required: ['summary'],
   },
   mutating: false,
-  async run({ summary }) {
-    recordIntentSummary(summary, null, process.env);
+  async run({ summary, conversation }) {
+    recordIntentSummary(summary, null, process.env, conversation || null);
     return 'intent summary recorded for this conversation (turn ' + readIntentSummary(process.env).seq + ')';
   },
 };

@@ -47,6 +47,19 @@ test("confirmations stay with the conversation that asked, even if another chat 
   assert.ok(confirmedIntentDigest(env).includes("run the tests"));
 });
 
+test("a stable conversation label keeps rephrased summaries in one record", () => {
+  const env = tmpEnv();
+  recordIntentSummary("investigate the gate popup and fix memory", null, env, "gate memory fix");
+  recordIntentSummary("run the suite and push the label change", null, env, "gate memory fix");
+  assert.equal(conversationCount(env), 1, "reworded summary with the same label stays one conversation");
+  // A different label with unrelated wording is a separate conversation.
+  recordIntentSummary("organize my music library folders", null, env, "music library");
+  assert.equal(conversationCount(env), 2);
+  recordIntentSummary("run the suite and push the label change", null, env, "gate memory fix");
+  assert.equal(conversationCount(env), 2, "label match resumes the right record even with overlap elsewhere");
+  assert.equal(readIntentSummary(env).label, "gate memory fix");
+});
+
 test("summaries drift within one conversation and keep matching it", () => {
   const env = tmpEnv();
   recordIntentSummary("fix the gate card flow", null, env);
