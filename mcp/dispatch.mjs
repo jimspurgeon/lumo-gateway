@@ -16,11 +16,13 @@ function intentCardSpec(tool, verdict, args, env) {
   const ic = readIntentSummary(env) || {};
   const modelSummary = ic.summary || '';
   const plainAction = verdict.plain || toolLabel(tool);
-  // Destructive-class events lead with the plain explanation of the concern;
-  // the model's summary of the user's goal follows as context.
+  // The approver's plain text usually already says what the agent wants ("The
+  // agent wants to ..."). Only prefix a lead-in when it doesn't, so the card
+  // never reads "The agent wants to: The agent wants to ...".
+  const actionLine = /^\s*(the )?agent wants/i.test(plainAction) ? plainAction : 'Right now: ' + plainAction;
   const summary = verdict.destructive
     ? plainAction + (modelSummary ? '\n\nYour stated goal: ' + modelSummary : '')
-    : (modelSummary || plainAction) + (plainAction && plainAction !== modelSummary ? '\n\nRight now it wants to: ' + plainAction : '');
+    : (modelSummary || plainAction) + (plainAction && plainAction !== modelSummary ? '\n\n' + actionLine : '');
   const questions = Array.isArray(verdict.questions) && verdict.questions.length
     ? verdict.questions
     : [{ q: 'Is this what you want the agent to be doing?', options: ['Yes, go ahead', 'No, stop'] }];

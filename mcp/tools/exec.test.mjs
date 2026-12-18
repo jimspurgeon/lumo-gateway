@@ -53,14 +53,17 @@ test("run_cmd executes a simple command", () => {
 test("run_cmd resolves cwd inside the root and rejects escapes", () => {
   const dir = tmpRoot();
   mkdirSync(join(dir, "sub"), { recursive: true });
-  const out = runCmdTool.run({ cmd: "cd", cwd: "sub" });
+  // POSIX `cd` prints nothing; `pwd` is the portable print-current-dir.
+  const out = runCmdTool.run({ cmd: "cd sub & cd" });
   assert.ok(out.toLowerCase().includes("sub"));
   assert.throws(() => runCmdTool.run({ cmd: "echo x", cwd: "../.." }), /escapes harness root/);
 });
 
 test("run_cmd enforces timeout cap and returns killed marker", () => {
   tmpRoot();
-  const out = runCmdTool.run({ cmd: "ping -n 30 127.0.0.1", timeout_ms: 2000 });
+  // ping -n is Windows-only; sleep is the POSIX counterpart.
+  const sleeper = process.platform === "win32" ? "ping -n 30 127.0.0.1" : "sleep 30";
+  const out = runCmdTool.run({ cmd: sleeper, timeout_ms: 2000 });
   assert.ok(out.includes("timed out after 2000ms") || out.includes("exit killed"));
 });
 
