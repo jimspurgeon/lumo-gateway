@@ -8,7 +8,7 @@
 import { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine } from './tools/gate.mjs';
 import { nativeAsk } from './lib/native-ask.mjs';
 import { ordersDigest, recordStandingOrder } from './tools/standing-orders.mjs';
-import { readIntentSummary, recordIntentConfirmation } from './tools/intent-cache.mjs';
+import { readIntentSummary, recordIntentConfirmation, currentConversationId } from './tools/intent-cache.mjs';
 
 // Compose the INTENT CARD spec. No command text, no paths, no jargon: the user
 // is asked what they want, not what to permit.
@@ -65,13 +65,15 @@ export async function approveGuardedWithCard(call, opts = {}) {
   // intent card is for intent questions, never a way to wave through a deny.
   if (!verdict.confirm) return verdict;
 
-  // CONFIRM verdict: show the intent card.
+  // CONFIRM verdict: show the intent card. Pin the conversation that asked so
+  // the answer lands there even if another chat calls state_intent meanwhile.
+  const convId = currentConversationId(call.env);
   const spec = intentCardSpec(call.tool, verdict, call.args, call.env);
   const answer = await ask(spec, { env: call.env });
-  return handleAnswer(answer, call, verdict, opts);
+  return handleAnswer(answer, call, verdict, opts, convId);
 }
 
-function handleAnswer(answer, call, verdict, opts) {
+function handleAnswer(answer, call, verdict, opts, convId = null) {
   const env = call.env;
   const ic = readIntentSummary(env) || {};
   const modelSummary = ic.summary || verdict.plain || '(model summary unavailable)';
@@ -100,7 +102,7 @@ function handleAnswer(answer, call, verdict, opts) {
       answers,
       correction: correction || null,
       verdict: 'YES',
-    }, env);
+    }, env, convId);
     return { allowed: true, confirmed: true, reason: 'user confirmed the intent summary via the intent card: ' + (correction || modelSummary) + (answers.length ? ' | answers: ' + describeAnswers(answers) : '') };
   }
   if (verdictWord === 'CORRECT') {
@@ -113,7 +115,7 @@ function handleAnswer(answer, call, verdict, opts) {
         answers,
         correction,
         verdict: 'CORRECT',
-      }, env);
+      }, env, convId);
       return { allowed: true, confirmed: true, reason: 'user corrected the intent summary via the intent card: ' + correction + (answers.length ? ' | answers: ' + describeAnswers(answers) : '') };
     }
     return { allowed: false, reason: (verdict.reason || 'gate blocked') + ' [user said the summary was not quite right but gave no wording - PARK and ask what they want.]' };
