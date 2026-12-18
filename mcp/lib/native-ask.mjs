@@ -1,4 +1,4 @@
-// OS-level human ask for gate intent confirmations. Spawns the WPF corner card
+﻿// OS-level human ask for gate intent confirmations. Spawns the WPF corner card
 // (ask-window.ps1) with NO shell layer (argument-passed, not interpolated).
 // The card shows plain-language intent text and multiple-choice questions -
 // never command text. It writes a JSON answer file:
@@ -53,7 +53,7 @@ export function nativeAsk(spec, { timeoutSec = 180, env = process.env } = {}) {
           if (done) return; done = true;
           clearTimeout(killer);
           let out = null;
-          try { out = JSON.parse(await readFile(answerFile, "utf8")); } catch { /* no answer */ }
+          try { out = JSON.parse((await readFile(answerFile, "utf8")).replace(/^\uFEFF/, "")); } catch { /* no answer */ }
           cleanup();
           resolve(out || fallback);
         };
@@ -67,3 +67,4 @@ export function nativeAsk(spec, { timeoutSec = 180, env = process.env } = {}) {
     })();
   });
 }
+
