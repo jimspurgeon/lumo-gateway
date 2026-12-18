@@ -28,6 +28,13 @@ export const writeFileTool = {
     required: ["path", "content"],
   },
   run({ path: p, content, overwrite }) {
+    // Wire-corruption guard: a single write_file over ~8KB is the top cause of
+    // truncated/mangled tool-call arguments on the desktop wire. Refuse and
+    // point at write_chunked (checksum-verified) instead of landing garbage.
+    const size = Buffer.byteLength(String(content ?? ""), "utf8");
+    if (size > 8192) {
+      throw new Error(`refused: write_file content is ${size} bytes (>8KB) - large single-argument writes get corrupted in transit. Use write_chunked (begin/chunk/end, SHA-256 verified), or delegate the rewrite to omp_task.`);
+    }
     const abs = resolveInRoot(p);
     refuseGitPlumbing(abs);
     if (existsSync(abs) && !overwrite) {

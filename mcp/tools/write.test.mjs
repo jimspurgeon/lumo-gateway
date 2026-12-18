@@ -30,6 +30,15 @@ function tmpProject(opts = {}) {
   return { dir, stateTmp: process.env.CLAUDE_LUMO_STATE_DIR };
 }
 
+test("WIRE GUARD: write_file over 8KB is refused and points at write_chunked", () => {
+  tmpProject();
+  const big = "x".repeat(9000);
+  assert.throws(() => writeFileTool.run({ path: "big.txt", content: big }), /write_chunked/);
+  // 8KB exactly still passes.
+  const ok = writeFileTool.run({ path: "ok.txt", content: "y".repeat(8192) });
+  assert.ok(ok.includes("wrote ok.txt"));
+});
+
 test("write_file creates new file", () => {
   const { dir } = tmpProject();
   const out = writeFileTool.run({ path: "new.txt", content: "hello" });

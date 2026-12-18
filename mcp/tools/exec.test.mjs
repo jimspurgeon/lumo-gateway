@@ -1,7 +1,7 @@
 // P-exec: run_cmd/build_and_tail/test_summary on Windows via cmd /c.
 import { test } from "node:test";
 import assert from "node:assert";
-import { runCmdTool, buildAndTailTool, testSummaryTool } from "./exec.mjs";
+import { runCmdTool, buildAndTailTool, testSummaryTool, manglingRisk } from "./exec.mjs";
 import { setRoot } from "../lib/root.mjs";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,30 @@ process.on("exit", () => {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
   }
 });
+
+test("MANGLING GUARD: inline interpreters are refused with a safe-route message", () => {
+  for (const cmd of [
+    `node -e "console.log(1)"`,
+    `node --eval "require('fs')"`,
+    `python -c "print(1)"`,
+    `powershell -Command "Get-Item ."`,
+  ]) {
+    assert.ok(manglingRisk(cmd), "refuses: " + cmd);
+    assert.throws(() => runCmdTool.run({ cmd }), /refused:/);
+  }
+  // Normal commands that never mangled stay allowed.
+  for (const cmd of ["npm test", "node --test mcp/tools", "git commit -m fix", "echo hello", "dir /b"]) {
+    assert.equal(manglingRisk(cmd), null, "allowed: " + cmd);
+  }
+});
+
+test("MANGLING GUARD: quote-flooded commands are refused", () => {
+  const cmd = 'echo ' + Array.from({ length: 12 }, (_, i) => '"q' + i + '"').join(' ');
+  assert.ok(manglingRisk(cmd));
+  assert.throws(() => runCmdTool.run({ cmd }), /refused:/);
+});
+
+
 
 test("run_cmd executes a simple command", () => {
   tmpRoot();
