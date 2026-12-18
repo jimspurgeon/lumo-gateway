@@ -3,6 +3,9 @@
 // NOTHING except protocol responses may go to stdout; errors go to stderr / onLog.
 import { VERSION } from "./version.mjs";
 import { INSTRUCTIONS } from "./instructions.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -41,6 +44,20 @@ function toolResult(result) {
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }
 
+// Capability probe: record what the MCP client declares at initialize
+// (protocolVersion, capabilities, clientInfo) into the state dir. Written once
+// per handshake; tells us whether extras like elicitation are on the table.
+function recordClientCapabilities(params, env) {
+  try {
+    const dir = env.CLAUDE_LUMO_STATE_DIR || join(homedir(), ".claude-lumo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "harness-client-capabilities.json"),
+      JSON.stringify({ at: new Date().toISOString(), protocolVersion: params?.protocolVersion ?? null, clientInfo: params?.clientInfo ?? null, capabilities: params?.capabilities ?? null }, null, 2)
+    );
+  } catch { /* probe is best-effort */ }
+}
+
 export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap, apiFn, env = process.env } = {}) {
   // wrap(registry) -> registry (gate/metrics decorators).
   const effective = wrap ? wrap(toolsRegistry) : toolsRegistry;
@@ -54,6 +71,7 @@ export async function serve(toolsRegistry, { stdin, stdout, onLog, wrap, apiFn, 
     const id = msg.id;
 
     if (msg.method === "initialize") {
+      recordClientCapabilities(msg.params, env);
       return rpcResult(id, {
         // Echo the client's version when it sends one; else our pinned version.
         protocolVersion:
