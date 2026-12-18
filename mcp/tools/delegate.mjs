@@ -83,7 +83,7 @@ export const ompTaskTool = {
     ];
     if (cwd) cliArgs.splice(2, 0, '--cwd', cwd);
     return await new Promise((resolve) => {
-      const proc = spawn('omp', cliArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env });
+      const proc = spawn('omp', cliArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, LUMO_OMP_HEADLESS_DELEGATED: '1' } });
       let out = '';
       let err = '';
       let killed = false;

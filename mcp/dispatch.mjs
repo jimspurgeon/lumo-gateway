@@ -1,115 +1,131 @@
 // Guarded dispatcher: wraps tool.run with gate approval for GUARDED_TOOLS members.
-// Async-aware: the protocol layer already awaits run results.
-// Card wiring: every blocked gate verdict flows through approveGuardedWithCard,
-// the single choke point for the OS-level human channel (corner card), ON BY
-// DEFAULT (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed everywhere.
-// ALLOW_ORDER verdicts record the typed rule as a standing order (human words)
-// before executing.
+// INTENT-CONSENT CHOKE POINT: every confirm verdict flows through
+// approveGuardedWithCard, which shows the user an INTENT CARD (plain-language
+// summary + multiple-choice intent questions; never command text) via the
+// OS-level corner card. The user's answers are saved to the confirmed-intent
+// cache, which the approver reads as authoritative for the rest of the session.
+// Fail-closed everywhere; a timeout is a PARK, not a denial.
 import { approveGuarded, GUARDED_TOOLS, commandTouchesNetwork, setNetworkQuarantine } from './tools/gate.mjs';
 import { nativeAsk } from './lib/native-ask.mjs';
 import { ordersDigest, recordStandingOrder } from './tools/standing-orders.mjs';
-import { readIntentSummary } from './tools/intent-cache.mjs';
+import { readIntentSummary, recordIntentConfirmation } from './tools/intent-cache.mjs';
 
-// Compose the card body: the action, the gate reason, the model's claims
-// (labeled as claims), and standing-order context.
-function cardBody(tool, verdict, args, env) {
-  const summary = verdict.summary || (args && args.cmd) || JSON.stringify(args).slice(0, 200);
-  const reason = String(verdict.reason || '').split('; escalate')[0].trim() + '.';
-  const lines = [
-    'GATE ESCALATION - your decision is required.',
-    '',
-    'ACTION (' + tool + '): ' + summary,
-    '',
-    "GATE'S REASON:",
-    reason,
-    '',
-    'THE MODEL CLAIMS:',
-    '- task intent: ' + ((args && args.task_intent) || '(not stated)'),
-    args && args.force_reason ? '- your prior confirmation: ' + args.force_reason : '',
-    "(Claims are the model's words, not yours. Judge them against what you recall of this conversation.)",
-    '',
-    'STANDING ORDERS (yours, verbatim):',
-    ordersDigest(env),
-    '',
-    'Allow = this action runs. Deny = it does not. Type a rule with Allow + remember to record it verbatim for the rest of this session.',
-  ].filter(Boolean);
-  return lines.join('\n');
+// Compose the INTENT CARD spec. No command text, no paths, no jargon: the user
+// is asked what they want, not what to permit.
+function intentCardSpec(tool, verdict, args, env) {
+  const ic = readIntentSummary(env) || {};
+  const modelSummary = ic.summary || '';
+  const plainAction = verdict.plain || toolLabel(tool);
+  // Destructive-class events lead with the plain explanation of the concern;
+  // the model's summary of the user's goal follows as context.
+  const summary = verdict.destructive
+    ? plainAction + (modelSummary ? '\n\nYour stated goal: ' + modelSummary : '')
+    : (modelSummary || plainAction) + (plainAction && plainAction !== modelSummary ? '\n\nRight now it wants to: ' + plainAction : '');
+  const questions = Array.isArray(verdict.questions) && verdict.questions.length
+    ? verdict.questions
+    : [{ q: 'Is this what you want the agent to be doing?', options: ['Yes, go ahead', 'No, stop'] }];
+  return {
+    header: verdict.destructive ? 'Please confirm this one' : 'Is this what you want?',
+    summary,
+    questions,
+  };
 }
 
-function confirmCardBody(call, verdict) {
-  const ic = readIntentSummary(call.env) || {};
-  const modelSummary = ic.summary || '(the model has not summarized its read of your intent)';
-  const lines = [
-    'GATE INTENT CONFIRMATION - please verify before this runs.',
-    '',
-    'ACTION (' + call.tool + '): ' + call.action_summary,
-    '',
-    "THE MODEL UNDERSTANDS YOU WANT:",
-    modelSummary,
-    "The approver could not tell if this matches your actual intent.",
-    'Allow = yes, that is what I want - it runs, and this understanding is remembered for the session.',
-    'Deny = no - it does not run, and nothing is remembered.',
-    "Allow + remember lets you correct the wording first; type your correction in the box below.",
-    '',
-    "GATE'S REASON:",
-    String(verdict.reason || ''),
-  ].filter(Boolean);
-  return lines.join('\n');
+function toolLabel(tool) {
+  switch (tool) {
+    case 'write_file': case 'write_chunked': case 'edit_files': case 'apply_patch': return 'make changes to files';
+    case 'run_cmd': case 'build_and_tail': case 'test_summary': return 'run a command';
+    case 'save_state': return 'save progress notes';
+    case 'snapshot': case 'restore': return 'take or revert a checkpoint';
+    case 'omp_task': return 'hand a piece of the work to a helper agent';
+    default: return 'take an action';
+  }
 }
 
-// Single choke point: every blocked gate verdict flows through here when native
-// ask is on by default (opt out with LUMO_GATE_NATIVE_ASK=0). Fail-closed: DENY,
-// timeout (AUTO_DENY), or spawn failure (null) all leave the action blocked with
-// the card context appended.
+function describeAnswers(answers) {
+  if (!Array.isArray(answers) || !answers.length) return '';
+  return answers.map((a) => a.q + ' -> ' + a.a).join('; ');
+}
+
+// Single choke point. opts.askFn is the injectable card (tests). Returns:
+//   { allowed: true, confirmed?: true, reason }
+//   { allowed: false, reason }
+//   { allowed: false, needSummary: true, reason }  (agent must call state_intent first)
 export async function approveGuardedWithCard(call, opts = {}) {
   const verdict = await approveGuarded(call, opts);
   if (verdict.allowed) return verdict;
-  // Card kill switch: per-call opt-out always; process-wide opt-out only
-  // for the REAL native ask - injected test fakes are safe by construction and must run.
+  if (verdict.needSummary) return verdict; // no card: tell the agent to state_intent
+
   const ask = opts.askFn || nativeAsk;
   const processOptOut = !opts.askFn && process.env.LUMO_GATE_NATIVE_ASK === '0';
   const cardOptOut = (call.env && call.env.LUMO_GATE_NATIVE_ASK === '0') || processOptOut;
   if (cardOptOut) return verdict;
-  if (verdict.confirm) {
-    // CONFIRM-INTENT mode: the approver could not tell whether the model's summary
-    // of the user's intent matches reality. One-click confirm card.
-    // Allow = run + promote the summary into the user's verbatim cache as a
-    // typed CONFIRMED INTENT entry, reused for similar calls (asked once, not repeatedly).
-    // Allow + remember = correct the wording, then the correction is what gets recorded.
-    const confirmAnswer = await ask(confirmCardBody(call, verdict), { env: call.env });
-    const ic = readIntentSummary(call.env) || {};
-    const modelSummary = ic.summary || '(model summary unavailable)';
-    if (confirmAnswer === 'ALLOW' || (typeof confirmAnswer === 'string' && confirmAnswer.startsWith('ALLOW_ORDER::'))) {
-      const typed = 'CONFIRMED INTENT (turn ' + (ic.seq || '?') + '): ' + modelSummary;
-      const recorded = typeof confirmAnswer === 'string' && confirmAnswer.startsWith('ALLOW_ORDER::') ? confirmAnswer.slice('ALLOW_ORDER::'.length) : typed;
-      recordStandingOrder(recorded, 'confirmed via corner card during: ' + call.tool + ' - ' + call.action_summary, call.env);
-      return { allowed: true, forced: true, reason: 'user confirmed the intent summary via corner card; recorded for this session: ' + recorded };
+
+  // Tier-1 hard deny: no card. A malicious/destructive verdict stands; the
+  // intent card is for intent questions, never a way to wave through a deny.
+  if (!verdict.confirm) return verdict;
+
+  // CONFIRM verdict: show the intent card.
+  const spec = intentCardSpec(call.tool, verdict, call.args, call.env);
+  const answer = await ask(spec, { env: call.env });
+  return handleAnswer(answer, call, verdict, opts);
+}
+
+function handleAnswer(answer, call, verdict, opts) {
+  const env = call.env;
+  const ic = readIntentSummary(env) || {};
+  const modelSummary = ic.summary || verdict.plain || '(model summary unavailable)';
+  const verdictWord = answer && typeof answer === 'object' ? answer.verdict : null;
+  const correction = answer && typeof answer === 'object' ? String(answer.correction || '').trim() : '';
+  const answers = answer && typeof answer === 'object' && Array.isArray(answer.answers) ? answer.answers : [];
+
+  // Legacy string answers (injected test fakes / older callers).
+  if (typeof answer === 'string') {
+    if (answer === 'ALLOW') return { allowed: true, confirmed: true, reason: 'user affirmed their intent via the intent card: ' + modelSummary };
+    if (answer.startsWith('ALLOW_ORDER::')) {
+      const rule = answer.slice('ALLOW_ORDER::'.length).trim();
+      if (rule) recordStandingOrder(rule, 'intent card, during: ' + call.tool, env);
+      return { allowed: true, confirmed: true, reason: 'user affirmed their intent via the intent card; note recorded: ' + rule };
     }
-    const howC = confirmAnswer === 'DENY'
-      ? 'explicitly denied by the user'
-      : 'confirmation card timed out or could not display - the user may be AWAY, this is NOT a denial';
-    return { allowed: false, forced: false, reason: (verdict.reason || 'gate blocked') + ' [user consulted on intent confirmation; ' + howC + '. If not denied: PARK this action and the unconfirmed summary.]' };
+    if (answer === 'DENY') return { allowed: false, reason: (verdict.reason || 'gate blocked') + ' [the user answered NO on the intent card: their intent is NOT this - do not retry, ask what they want.]' };
+    return { allowed: false, reason: (verdict.reason || 'gate blocked') + ' [the intent card timed out or could not display - NOT a denial. PARK this action and the unconfirmed summary; tell the user plainly.]' };
   }
 
-  const withSummary = Object.assign({}, verdict, { summary: call.action_summary });
-  const answer = await ask(cardBody(call.tool, withSummary, call.args, call.env), { env: call.env });
-  if (answer === 'ALLOW') {
-    return { allowed: true, forced: true, reason: 'human allowed via corner card: ' + (verdict.reason || '') };
+  if (verdictWord === 'YES') {
+    // The user affirmed the model's plain-language summary (plus any answers
+    // and correction). Save it as confirmed intent; the action may proceed.
+    recordIntentConfirmation({
+      summary: correction || modelSummary,
+      plain_action: verdict.plain || call.action_summary,
+      answers,
+      correction: correction || null,
+      verdict: 'YES',
+    }, env);
+    return { allowed: true, confirmed: true, reason: 'user confirmed the intent summary via the intent card: ' + (correction || modelSummary) + (answers.length ? ' | answers: ' + describeAnswers(answers) : '') };
   }
-  if (typeof answer === 'string' && answer.startsWith('ALLOW_ORDER::')) {
-    const rule = answer.slice('ALLOW_ORDER::'.length).trim();
-    if (rule) {
-      recordStandingOrder(rule, 'corner card, during: ' + call.tool + ' - ' + call.action_summary, call.env);
-      return { allowed: true, forced: true, reason: 'human allowed via corner card; standing order recorded: ' + rule };
+  if (verdictWord === 'CORRECT') {
+    // The user corrected the wording but is not vetoing: record the correction
+    // as confirmed intent and let the action proceed when it still fits.
+    if (correction) {
+      recordIntentConfirmation({
+        summary: correction,
+        plain_action: verdict.plain || call.action_summary,
+        answers,
+        correction,
+        verdict: 'CORRECT',
+      }, env);
+      return { allowed: true, confirmed: true, reason: 'user corrected the intent summary via the intent card: ' + correction + (answers.length ? ' | answers: ' + describeAnswers(answers) : '') };
     }
+    return { allowed: false, reason: (verdict.reason || 'gate blocked') + ' [user said the summary was not quite right but gave no wording - PARK and ask what they want.]' };
   }
-  const how = answer === 'DENY'
-    ? 'explicitly denied by the user'
-    : 'card timed out or could not display - the user may be AWAY, this is NOT a denial';
+  if (verdictWord === 'NO') {
+    return { allowed: false, reason: (verdict.reason || 'gate blocked') + ' [the user answered NO on the intent card: their intent is NOT this - do not retry, ask what they want.]' };
+  }
+
+  // TIMEOUT / null / spawn failure: park, not a denial.
   return {
     allowed: false,
-    forced: false,
-    reason: (verdict.reason || 'gate blocked') + ' [human consulted via card; ' + how + '. If not denied: PARK this action - do not retry it, do not treat it as refused. Continue with work that needs no authorization, and tell the user plainly that this decision is waiting for them.]',
+    reason: (verdict.reason || 'gate blocked') + ' [intent card timed out or could not display - the user may be AWAY, this is NOT a denial. PARK this action - do not retry it, do not treat it as refused. Continue with work that needs no authorization, and tell the user plainly that this decision is waiting for them.]',
   };
 }
 
@@ -127,7 +143,6 @@ export function wrapGate(toolsRegistry, opts = {}) {
           action_summary: summarize(tool.name, args),
           task_intent: args.task_intent ?? '(not stated)',
           evidence_paths: args.evidence_paths ?? [],
-          force: args.force === true,
           reason: args.force_reason,
           env,
         }, { ...opts, env });
@@ -140,9 +155,7 @@ export function wrapGate(toolsRegistry, opts = {}) {
   });
 }
 
-// Quarantine hook: called by exec.mjs after building its command line, so any
-// network-touching command taints the session before the gate sees the NEXT
-// guarded call.
+// Quarantine hook: called by exec.mjs after building its command line.
 export function noteCommandForQuarantine(tool, args) {
   if (tool === 'run_cmd' && typeof args?.cmd === 'string' && commandTouchesNetwork(args.cmd)) {
     setNetworkQuarantine(args.cmd);
