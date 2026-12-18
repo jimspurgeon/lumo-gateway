@@ -89,6 +89,25 @@ test("approver-supplied plain text and questions pass through, sanitized", async
   assert.deepEqual(res.questions[0].options, ["Yes, tidy them", "No, leave them"]);
 });
 
+test("malformed approver JSON is retried once, then parses cleanly", async () => {
+  let calls = 0;
+  const flaky = async () => {
+    calls++;
+    if (calls === 1) return { content: '{"approved":true,"confidence":0.9,"reason":"ok"' }; // truncated
+    return { content: JSON.stringify({ approved: true, confidence: 0.9, reason: "routine build" }) };
+  };
+  const res = await approveGuarded({ ...BENIGN, env: withSummary(tmpEnv()) }, { apiFn: flaky });
+  assert.equal(res.allowed, true, "retry recovers a malformed reply");
+  assert.equal(calls, 2, "exactly one retry");
+});
+
+test("malformed twice -> fail closed to confirm verdict, never approve", async () => {
+  const res = await approveGuarded({ ...BENIGN, env: withSummary(tmpEnv()) }, { apiFn: async () => ({ content: "not json at all" }) });
+  assert.equal(res.allowed, false);
+  assert.equal(res.confirm, true);
+  assert.ok(res.reason.includes("gate unavailable"));
+});
+
 test("API failure fails closed to an intent confirmation, never to approve", async () => {
   const res = await approveGuarded({ ...BENIGN, env: withSummary(tmpEnv()) }, { apiFn: async () => { throw new Error("api 500"); } });
   assert.equal(res.allowed, false);

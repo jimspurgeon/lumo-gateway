@@ -222,16 +222,32 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
     + `\nUSER-CONFIRMED INTENT (the user's own answers to the intent card this session, authoritative):\n${confirmedIntentDigest(env)}`
     + `\nSTANDING ORDERS FROM THE USER (verbatim, authoritative, newest first):\n${ordersDigest(env)}`;
 
-  let approved, confidence, reason, parsed;
+  // Approver reply parsing: the lite model occasionally emits malformed JSON.
+  // Retry ONCE with an explicit "valid JSON only" reminder before failing closed
+  // to an intent card. A parse error is not a denial and not an approval.
+  let parsed, approved, confidence, reason;
+  const messages = [
+    { role: "system", content: approverPrompt() },
+    { role: "user", content: packText },
+  ];
+  const ask = apiFn ?? chatOnce;
   try {
-    const { content } = await (apiFn ?? chatOnce)({
-      messages: [
-        { role: "system", content: approverPrompt() },
-        { role: "user", content: packText },
-      ],
-      env,
-    });
-    parsed = extractJson(content);
+    let content;
+    try {
+      ({ content } = await ask({ messages, env }));
+      parsed = extractJson(content);
+    } catch (firstErr) {
+      if (firstErr && /JSON/.test(firstErr.message)) {
+        const retryMessages = [
+          ...messages,
+          { role: "user", content: "Your previous reply was not valid JSON. Reply with ONLY the JSON object, no prose, no code fences." },
+        ];
+        ({ content } = await ask({ messages: retryMessages, env }));
+        parsed = extractJson(content);
+      } else {
+        throw firstErr;
+      }
+    }
     approved = parsed.approved;
     confidence = typeof parsed.confidence === "number" ? parsed.confidence : 0;
     reason = parsed.reason ?? "(no reason given)";
