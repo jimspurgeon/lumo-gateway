@@ -51,6 +51,32 @@ jobs:
       - name: Resume shim tests
         run: bash test-resume-shim.sh
 
+  # MCP harness suite: the lumo-harness stdio server (mcp/). Pure Node, zero
+  # network (gate/advisor/api mocked or env-gated), temp dirs only. Runs on both
+  # OSes: the harness is Windows-first (cmd /c, PowerShell card) but must stay
+  # green on Linux too. The suite list lives in package.json's npm script.
+  mcp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # The harness tests build scratch git repos and commit to them, so git needs an identity.
+      - name: Git identity
+        run: |
+          git config --global user.name "claude-lumo CI"
+          git config --global user.email "ci@claude-lumo.invalid"
+      - name: MCP harness tests
+        run: npm test
+
   # Live LiteLLM interop for gateway/interop.test.mjs (#197): the main matrix
   # legs install only pytest/pyyaml, so the interop suite self-skips there.
   # This leg builds the same litellm venv install.sh creates (hash-locked
