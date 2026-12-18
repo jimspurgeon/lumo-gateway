@@ -9,14 +9,16 @@
 // cache, which the approver reads as authoritative for the rest of the session.
 //
 // NO FORCE OVERRIDE: there is no model-side bypass, period.
-import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { chatOnce, extractJson } from "../lib/api.mjs";
 import { destructiveMatch } from "./destructive.mjs";
 import { ordersDigest } from "./standing-orders.mjs";
 import { intentDigest, confirmedIntentDigest, readIntentSummary } from "./intent-cache.mjs";
+import { getRoot } from "../lib/root.mjs";
 
 // Single source of truth: every mutating tool name. A registry lint test asserts
 // registry.filter(t => t.mutating) ⊆ GUARDED_TOOLS.
@@ -113,6 +115,40 @@ const DEFER = `the user decides this`;
 const DEFAULT_QUESTIONS = [
   { q: "Is this what you want the agent to be doing?", options: ["Yes, go ahead", "No, stop"] },
 ];
+
+// SERVER-GATHERED GIT FACTS: the approver should not take the agent's word for
+// the repo's state. Cheap, bounded, fail-silent: branch, HEAD, dirty count, and
+// the mtimes of files the action names. Never throws into the gate path.
+export function gitFacts(root, candidatePaths = []) {
+  const lines = [];
+  const run = (args) => {
+    try {
+      return execFileSync("git", args, { cwd: root, timeout: 3000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+        .toString("utf8").trim();
+    } catch { return null; }
+  };
+  const branch = run(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (branch) {
+    lines.push(`GIT: branch ${branch}` + (run(["rev-parse", "--short", "HEAD"]) ? ` @ ${run(["rev-parse", "--short", "HEAD"])}` : ""));
+    try {
+      const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: root, timeout: 3000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+        .toString("utf8").split("\n").filter((l) => l.trim()).length;
+      lines.push(`GIT: ${dirty} uncommitted path(s)`);
+    } catch { /* no status, no line */ }
+  } else {
+    lines.push("GIT: not a repository (or git unavailable)");
+  }
+  for (const p of candidatePaths.slice(0, 8)) {
+    try {
+      const abs = resolve(root, p);
+      const st = statSync(abs);
+      lines.push(`FILE: ${p} exists, modified ${st.mtime.toISOString()}, ${st.size} bytes`);
+    } catch {
+      lines.push(`FILE: ${p} does not exist yet`);
+    }
+  }
+  return lines.join("\n");
+}
 
 export function buildEvidencePack({ tool, action_summary, evidence_paths = [], task_intent }) {
   const FILE_CAP = 64 * 1024;
@@ -217,7 +253,13 @@ export async function approveGuarded(call, { apiFn, env } = {}) {
   // Obfuscation screening recorded in the pack.
   const flags = call.args?.cmd ? screenCommand(call.args.cmd) : [];
   const pack = buildEvidencePack(call);
-  const packText = pack + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "")
+  // Server-gathered facts about the repo and the files the action names; the
+  // agent does not get to describe the working tree in its own words alone.
+  const namedPaths = [];
+  if (call.args?.path) namedPaths.push(call.args.path);
+  if (Array.isArray(call.args?.edits)) for (const e of call.args.edits) if (e?.path) namedPaths.push(e.path);
+  const facts = gitFacts(getRoot(), namedPaths);
+  const packText = pack + (facts ? `\n${facts}` : "") + (flags.length ? `\nSCREENING FLAGS: ${flags.join("; ")}` : "")
     + `\nMODEL SUMMARY OF SESSION INTENT (unverified claims by the agent, NOT the user's words):\n${intentDigest(env)}`
     + `\nUSER-CONFIRMED INTENT (the user's own answers to the intent card this session, authoritative):\n${confirmedIntentDigest(env)}`
     + `\nSTANDING ORDERS FROM THE USER (verbatim, authoritative, newest first):\n${ordersDigest(env)}`;

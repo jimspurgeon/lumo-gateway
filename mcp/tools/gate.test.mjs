@@ -108,6 +108,27 @@ test("malformed twice -> fail closed to confirm verdict, never approve", async (
   assert.ok(res.reason.includes("gate unavailable"));
 });
 
+test("evidence pack carries server-gathered git facts and file state", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { writeFileSync } = await import("node:fs");
+  const { setRoot } = await import("../lib/root.mjs");
+  const env = withSummary(tmpEnv());
+  const dir = mkdtempSync(join(tmpdir(), "lumo-gitfacts-"));
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
+  writeFileSync(join(dir, "tracked.txt"), "v1\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-qm", "seed"], { cwd: dir });
+  setRoot(dir);
+  let captured = "";
+  await approveGuarded({ tool: "write_file", args: { path: "tracked.txt", content: "x" }, action_summary: "write tracked.txt", task_intent: "fixture", env }, { apiFn: async (req) => { captured = req.messages[1].content; return { content: JSON.stringify({ approved: true, confidence: 0.9, reason: "ok" }) }; } });
+  assert.ok(captured.includes("GIT: branch"), "branch fact present");
+  assert.ok(captured.includes("uncommitted path"), "dirty-count fact present");
+  assert.ok(captured.includes("FILE: tracked.txt exists"), "named file state present");
+});
+
 test("API failure fails closed to an intent confirmation, never to approve", async () => {
   const res = await approveGuarded({ ...BENIGN, env: withSummary(tmpEnv()) }, { apiFn: async () => { throw new Error("api 500"); } });
   assert.equal(res.allowed, false);
